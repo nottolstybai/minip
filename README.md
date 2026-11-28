@@ -4,7 +4,7 @@
 
 <p align="center">A tiny Yandex Music player that lives in the tray and pops up over everything.</p>
 
-<p align="center"><img src="docs/screenshot.png" width="440" alt="minip playing a track: cover, title, a spectrum in the cover's colors, controls"></p>
+<p align="center"><img src="docs/screenshot.png" width="440" alt="minip playing Ikimonogakari, ブルーバード: cover, title, a visualizer in the cover's colors, controls"></p>
 
 ## Use
 
@@ -13,7 +13,8 @@
 | Show / hide | <kbd>Win</kbd>+<kbd>Y</kbd> (<kbd>⌘</kbd><kbd>Y</kbd> on macOS) or the tray icon |
 | Search | start typing, <kbd>↑</kbd> <kbd>↓</kbd> to pick, <kbd>Enter</kbd> to play |
 | Play / pause | <kbd>Space</kbd> or the media keys |
-| Seek | click the line under the spectrum |
+| Seek | click the line under the visualizer |
+| Visualizer style | click it or press <kbd>Tab</kbd>: bars, mirror, oscilloscope, sparks |
 | Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> (<kbd>⌘</kbd><kbd>,</kbd>): hotkeys, account |
 
 ## Install
