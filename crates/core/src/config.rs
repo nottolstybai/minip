@@ -87,3 +87,36 @@ pub fn save_token(token: &SavedToken) -> Result<()> {
 pub fn clear_token() {
     let _ = std::fs::remove_file(dir().join("token.json"));
 }
+
+/// Настройки, которые меняет пользователь или само приложение.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Сочетание «показать / скрыть»; None — по умолчанию ([`crate::hotkey::DEFAULT`]).
+    pub hotkey: Option<String>,
+    /// Где окно было в последний раз (левый верхний угол, логические пиксели).
+    pub window: Option<[f32; 2]>,
+}
+
+impl Settings {
+    pub fn hotkey(&self) -> &str {
+        self.hotkey.as_deref().unwrap_or(crate::hotkey::DEFAULT)
+    }
+}
+
+/// Прочитать настройки; если файла нет или он испорчен — настройки по умолчанию.
+pub fn load_settings() -> Settings {
+    std::fs::read_to_string(dir().join("settings.json"))
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_settings(s: &Settings) -> Result<()> {
+    std::fs::create_dir_all(dir())?;
+    std::fs::write(
+        dir().join("settings.json"),
+        serde_json::to_string_pretty(s)?,
+    )?;
+    Ok(())
+}

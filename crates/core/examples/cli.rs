@@ -5,7 +5,8 @@
 //! cargo run -p yminip-core --example cli -- search кино группа крови
 //! cargo run -p yminip-core --example cli -- url <track_id>
 //! cargo run -p yminip-core --example cli -- wave
-//! cargo wrun -p yminip-core --example cli -- play [--for 10] кино группа крови
+//! cargo wrun -p yminip-core --example cli -- play [--for 10] [--quiet] кино группа крови
+//!   --quiet: только звук, без спектра и вывода — эталон расхода ресурсов на сам звук.
 
 use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
@@ -117,12 +118,21 @@ fn login() -> Result<()> {
 
 /// Сыграть первый найденный трек и рисовать спектр в терминале.
 fn play(api: &Api, args: &[String]) -> Result<()> {
-    let (limit, query) = match args {
-        [flag, n, rest @ ..] if flag == "--for" => {
-            (n.parse().ok().map(Duration::from_secs), rest.join(" "))
+    let (mut limit, mut quiet, mut words) = (None, false, Vec::new());
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--for" => {
+                limit = it
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .map(Duration::from_secs)
+            }
+            "--quiet" => quiet = true,
+            w => words.push(w),
         }
-        rest => (None, rest.join(" ")),
-    };
+    }
+    let query = words.join(" ");
     let track = api
         .search(&query)?
         .into_iter()
@@ -145,6 +155,14 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     player.play(loaded, move || {
         let _ = end_tx.send(());
     })?;
+    if quiet {
+        player.set_analysis(false);
+        let _ = match limit {
+            Some(l) => end_rx.recv_timeout(l).ok(),
+            None => end_rx.recv().ok(),
+        };
+        return Ok(());
+    }
 
     let ring = player.samples();
     let mut spectrum = yminip_core::audio::Spectrum::new(48);

@@ -10,7 +10,9 @@ use iced::{Size, Subscription, Task, event, keyboard, window};
 use yminip_core::api::{Api, WaveBatch};
 use yminip_core::audio::{Loaded, Player};
 use yminip_core::auth::{self, DeviceCode, Poll};
+use yminip_core::config::Settings;
 use yminip_core::cover::Cover;
+use yminip_core::hotkey::Hotkey;
 use yminip_core::model::Track;
 use yminip_core::{Error, ErrorKind, Result, config};
 
@@ -55,6 +57,9 @@ pub struct App {
     window: Option<window::Id>,
     /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
     visible: bool,
+    settings: Settings,
+    /// Держит регистрацию «показать / скрыть» в системе.
+    hotkey: Option<Hotkey>,
     events: Option<mpsc::UnboundedSender<Message>>,
     pub(crate) look: Look,
     fade: Option<Fade>,
@@ -128,6 +133,11 @@ pub enum Message {
     Drag,
     Key(keyboard::Event),
     Escape,
+    /// Нажата глобальная горячая клавиша.
+    Hotkey,
+    Unfocused,
+    /// Где окно было, когда его скрыли.
+    Moved(Option<iced::Point>),
 
     Code(u64, Result<DeviceCode>),
     Polled(u64, Poll),
@@ -159,20 +169,28 @@ pub enum Message {
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let api = config::load_token().map(|t| Api::new(t.access));
-        let (_, open) = window::open(window_settings(if api.is_some() {
-            COLLAPSED
-        } else {
-            LOGIN
-        }));
+        let settings = config::load_settings();
+        let height = if api.is_some() { COLLAPSED } else { LOGIN };
+        let (_, open) = window::open(window_settings(height, settings.window));
+        // boot идёт в главном потоке, там же цикл событий: туда система шлёт нажатия.
+        let (hotkey, error) = match Hotkey::register(settings.hotkey()) {
+            Ok(h) => (Some(h), None),
+            Err(e) => {
+                log(&e);
+                (None, Some(HOTKEY_BUSY))
+            }
+        };
         let mut app = Self {
             window: None,
             visible: true,
+            settings,
+            hotkey,
             events: None,
             look: Look::default(),
             fade: None,
             api,
             login: Login::default(),
-            error: None,
+            error,
             player: None,
             player_seq: 0,
             resume: None,
@@ -245,6 +263,12 @@ impl App {
             Message::CloseRequested => iced::exit(),
             // Канал событий готов: теперь звуку есть куда сообщать о конце трека.
             Message::Events(tx) => {
+                if let Some(h) = &self.hotkey {
+                    let tx = tx.clone();
+                    h.on_press(move || {
+                        let _ = tx.unbounded_send(Message::Hotkey);
+                    });
+                }
                 self.events = Some(tx);
                 self.open_player();
                 Task::none()
@@ -256,6 +280,25 @@ impl App {
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::Key(event) => self.key(event),
             Message::Escape => self.escape(),
+            Message::Hotkey => {
+                if self.visible {
+                    self.hide()
+                } else {
+                    self.show()
+                }
+            }
+            // Как Spotlight: кликнул в другое окно — плеер прячется. Кроме входа:
+            // там пользователь уходит в браузер вводить код и смотрит на него.
+            Message::Unfocused if self.visible && self.api.is_some() => self.hide(),
+            Message::Unfocused => Task::none(),
+            Message::Moved(Some(at)) => {
+                self.settings.window = Some([at.x, at.y]);
+                if let Err(e) = config::save_settings(&self.settings) {
+                    log(&e);
+                }
+                Task::none()
+            }
+            Message::Moved(None) => Task::none(),
 
             Message::Code(seq, res) if seq == self.login.seq && self.api.is_none() => match res {
                 Ok(code) => {
@@ -601,9 +644,48 @@ impl App {
         if self.expanded {
             self.set_expanded(false)
         } else {
-            // Пока нет горячей клавиши и трея, Esc в свёрнутом виде закрывает приложение.
-            iced::exit()
+            self.hide()
         }
+    }
+
+    /// Спрятать окно. Пока оно скрыто, ничего не рисуется: подписка на кадры снята,
+    /// визуализатор не заказывает перерисовок, а звук перестаёт копить семплы для спектра.
+    fn hide(&mut self) -> Task<Message> {
+        let Some(id) = self.window.filter(|_| self.visible) else {
+            return Task::none();
+        };
+        self.visible = false;
+        if let Some(f) = self.fade.take() {
+            self.look = f.to;
+        }
+        if let Some(p) = &self.player {
+            p.set_analysis(false);
+        }
+        let collapse = if self.expanded {
+            self.set_expanded(false)
+        } else {
+            Task::none()
+        };
+        Task::batch([
+            // Запомнить, куда окно перетащили: в следующий раз оно появится там же.
+            window::position(id).map(Message::Moved),
+            collapse,
+            window::set_mode(id, window::Mode::Hidden),
+        ])
+    }
+
+    fn show(&mut self) -> Task<Message> {
+        let Some(id) = self.window.filter(|_| !self.visible) else {
+            return Task::none();
+        };
+        self.visible = true;
+        if let Some(p) = &self.player {
+            p.set_analysis(true);
+        }
+        Task::batch([
+            window::set_mode(id, window::Mode::Windowed),
+            window::gain_focus(id),
+        ])
     }
 
     /// Выбрать строку результатов и прокрутить список так, чтобы она была видна.
@@ -870,8 +952,10 @@ impl App {
 /// остальные клавиши — только те, что не забрал виджет.
 fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<Message> {
     use keyboard::key::Named;
-    let iced::Event::Keyboard(e) = event else {
-        return None;
+    let e = match event {
+        iced::Event::Keyboard(e) => e,
+        iced::Event::Window(window::Event::Unfocused) => return Some(Message::Unfocused),
+        _ => return None,
     };
     match &e {
         keyboard::Event::KeyPressed {
@@ -886,6 +970,12 @@ fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<
         _ => None,
     }
 }
+
+const HOTKEY_BUSY: &str = if cfg!(target_os = "macos") {
+    "Сочетание ⌘Y занято другой программой"
+} else {
+    "Сочетание Win+Y занято другой программой"
+};
 
 /// Ошибка для человека. Подробности — в лог.
 fn human(e: &Error) -> &'static str {
@@ -954,13 +1044,16 @@ fn poll(code: DeviceCode, seq: u64) -> Task<Message> {
     })
 }
 
-fn window_settings(height: f32) -> window::Settings {
+fn window_settings(height: f32, at: Option<[f32; 2]>) -> window::Settings {
     window::Settings {
         size: Size::new(WIDTH, height),
-        // Первый запуск: вверху по центру экрана.
-        position: window::Position::SpecificWith(|win, screen| {
-            iced::Point::new((screen.width - win.width) / 2.0, 48.0)
-        }),
+        position: match at {
+            Some([x, y]) => window::Position::Specific(iced::Point::new(x, y)),
+            // Первый запуск: вверху по центру экрана.
+            None => window::Position::SpecificWith(|win, screen| {
+                iced::Point::new((screen.width - win.width) / 2.0, 48.0)
+            }),
+        },
         resizable: false,
         decorations: false,
         // Windows 11 сам скругляет углы и рисует тень, прозрачность не нужна.

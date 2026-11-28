@@ -15,6 +15,7 @@ pub mod color;
 pub mod config;
 pub mod cover;
 mod error;
+pub mod hotkey;
 mod http;
 pub mod model;
 
