@@ -4,7 +4,7 @@
 
 <p align="center">A tiny Yandex Music player that lives in the tray and pops up over everything.</p>
 
-<p align="center"><img src="docs/screenshot.png" width="440" alt="minip playing Ikimonogakari, ブルーバード: cover, title, a visualizer in the cover's colors, controls"></p>
+<p align="center"><img src="docs/player.png" width="440" alt="minip playing Ikimonogakari, ブルーバード: cover, title, a visualizer in the cover's colors, controls"></p>
 
 ## Use
 
