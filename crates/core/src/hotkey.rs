@@ -1,4 +1,4 @@
-//! Глобальная горячая клавиша: работает, даже когда окно скрыто.
+//! Глобальные горячие клавиши: работают, даже когда окно скрыто.
 
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -10,53 +10,161 @@ use crate::{Error, Result};
 /// Показать / скрыть плеер: Win+Y на Windows, ⌘Y на macOS.
 pub const DEFAULT: &str = "super+KeyY";
 
-type Handler = Arc<Mutex<Option<Box<dyn Fn() + Send>>>>;
+/// Что делает сочетание.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    ToggleWindow,
+    PlayPause,
+    Next,
+    Previous,
+}
 
-pub struct Hotkey {
-    // Держит регистрацию сочетания в системе, пока жив.
-    _manager: GlobalHotKeyManager,
+impl Action {
+    pub const ALL: [Action; 4] = [
+        Action::ToggleWindow,
+        Action::PlayPause,
+        Action::Next,
+        Action::Previous,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Action::ToggleWindow => "Показать / скрыть",
+            Action::PlayPause => "Пауза / продолжить",
+            Action::Next => "Следующий трек",
+            Action::Previous => "Предыдущий трек",
+        }
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+type Handler = Arc<Mutex<Option<Box<dyn Fn(Action) + Send>>>>;
+/// id зарегистрированного сочетания для каждого действия.
+type Ids = Arc<Mutex<[Option<u32>; 4]>>;
+
+pub struct Hotkeys {
+    manager: GlobalHotKeyManager,
+    keys: [Option<HotKey>; 4],
+    ids: Ids,
     handler: Handler,
 }
 
-impl Hotkey {
-    /// Зарегистрировать сочетание вида `super+KeyY`. Звать из главного потока, где идёт
-    /// цикл событий окна: на Windows и macOS система шлёт нажатия туда.
-    pub fn register(spec: &str) -> Result<Self> {
-        let key: HotKey = spec
-            .parse()
-            .map_err(|_| Error::other(format!("Не понял сочетание «{spec}» из настроек")))?;
+impl Hotkeys {
+    /// Звать из главного потока, где идёт цикл событий окна: на Windows и macOS
+    /// система шлёт нажатия туда.
+    pub fn new() -> Result<Self> {
         let manager = GlobalHotKeyManager::new()
             .map_err(|e| Error::other(format!("Горячие клавиши недоступны: {e}")))?;
-        manager.register(key).map_err(|_| {
-            Error::other(format!(
-                "Сочетание {} занято другой программой",
-                display(spec)
-            ))
-        })?;
         // Обработчик в global-hotkey ставится один раз за жизнь процесса: нажатие, пришедшее
         // раньше него, навсегда закрепляет «обработчика нет». Поэтому ставим его сразу,
         // а что делать, говорим потом через `on_press`; до этого нажатия теряются.
         let handler: Handler = Arc::default();
-        let forward = handler.clone();
-        let id = key.id();
+        let ids: Ids = Arc::default();
+        let (forward, table) = (handler.clone(), ids.clone());
         GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.id() == id
-                && e.state() == HotKeyState::Pressed
+            if e.state() != HotKeyState::Pressed {
+                return;
+            }
+            let ids = *table.lock().unwrap_or_else(PoisonError::into_inner);
+            let action = Action::ALL
+                .into_iter()
+                .find(|a| ids[a.index()] == Some(e.id()));
+            if let Some(action) = action
                 && let Some(f) = &*forward.lock().unwrap_or_else(PoisonError::into_inner)
             {
-                f();
+                f(action);
             }
         }));
         Ok(Self {
-            _manager: manager,
+            manager,
+            keys: [None; 4],
+            ids,
             handler,
         })
     }
 
+    /// Назначить действию сочетание вида `super+KeyY` или убрать его (`None`).
+    /// Если новое не регистрируется, старое остаётся.
+    pub fn set(&mut self, action: Action, spec: Option<&str>) -> Result<()> {
+        let key = spec.map(parse).transpose()?;
+        let i = action.index();
+        if key == self.keys[i] {
+            return Ok(());
+        }
+        if let Some(new) = key {
+            self.manager.register(new).map_err(|_| {
+                Error::other(format!(
+                    "Сочетание {} занято другой программой",
+                    display(spec.unwrap_or_default())
+                ))
+            })?;
+        }
+        if let Some(old) = self.keys[i].take() {
+            let _ = self.manager.unregister(old);
+        }
+        self.keys[i] = key;
+        self.ids.lock().unwrap_or_else(PoisonError::into_inner)[i] = key.map(|k| k.id());
+        Ok(())
+    }
+
+    pub fn is_set(&self, action: Action) -> bool {
+        self.keys[action.index()].is_some()
+    }
+
     /// Что делать по нажатию. Зовётся из потока событий системы: только отправить сообщение.
-    pub fn on_press(&self, f: impl Fn() + Send + 'static) {
+    pub fn on_press(&self, f: impl Fn(Action) + Send + 'static) {
         *self.handler.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
+}
+
+fn parse(spec: &str) -> Result<HotKey> {
+    spec.parse()
+        .map_err(|_| Error::other(format!("Не понял сочетание «{spec}»")))
+}
+
+/// Одинаковы ли два сочетания (порядок и регистр в записи не важны).
+pub fn same(a: &str, b: &str) -> bool {
+    matches!((parse(a), parse(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Модификаторы нажатия, из которого записывается сочетание.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+/// Сочетание из нажатия: `code` — физическая клавиша по W3C (`KeyY`, `Space`,
+/// `ArrowRight`, `F13`…). Без модификатора годятся только F13–F24: обычные клавиши
+/// иначе перестанут печататься во всех программах.
+pub fn from_press(mods: Mods, code: &str) -> Option<String> {
+    let free_key = code
+        .strip_prefix('F')
+        .and_then(|n| n.parse::<u8>().ok())
+        .is_some_and(|n| n >= 13);
+    let any_mod = mods.ctrl || mods.alt || mods.shift || mods.logo;
+    if !any_mod && !free_key {
+        return None;
+    }
+    let mut parts = Vec::with_capacity(5);
+    for (on, name) in [
+        (mods.ctrl, "control"),
+        (mods.alt, "alt"),
+        (mods.shift, "shift"),
+        (mods.logo, "super"),
+    ] {
+        if on {
+            parts.push(name);
+        }
+    }
+    parts.push(code);
+    let spec = parts.join("+");
+    parse(&spec).is_ok().then_some(spec)
 }
 
 /// Сочетание по-человечески: `super+KeyY` → «Win+Y» (на Mac «⌘Y»).
@@ -71,6 +179,10 @@ pub fn display(spec: &str) -> String {
                 "control" | "ctrl" => (if mac { "⌃" } else { "Ctrl" }).into(),
                 "alt" | "option" => (if mac { "⌥" } else { "Alt" }).into(),
                 "shift" => (if mac { "⇧" } else { "Shift" }).into(),
+                "arrowleft" => "←".into(),
+                "arrowright" => "→".into(),
+                "arrowup" => "↑".into(),
+                "arrowdown" => "↓".into(),
                 _ => p
                     .trim_start_matches("Key")
                     .trim_start_matches("Digit")
@@ -79,4 +191,24 @@ pub fn display(spec: &str) -> String {
         })
         .collect();
     parts.join(if mac { "" } else { "+" })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recorded_press_round_trips_and_needs_a_modifier() {
+        let ctrl_alt = Mods {
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        };
+        let spec = from_press(ctrl_alt, "ArrowRight").unwrap();
+        assert!(same(&spec, "alt+control+ArrowRight"), "{spec}");
+        // Просто буква без модификатора отняла бы её у всех программ.
+        assert_eq!(from_press(Mods::default(), "KeyY"), None);
+        assert!(from_press(Mods::default(), "F13").is_some());
+        assert!(!same(&spec, "control+ArrowRight"));
+    }
 }

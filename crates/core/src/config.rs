@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::hotkey::Action;
 
 /// Папка настроек: `%APPDATA%\yminip\config` на Windows,
 /// `~/Library/Application Support/yminip` на macOS, `~/.config/yminip` на Linux.
@@ -94,14 +95,33 @@ pub fn clear_token() {
 pub struct Settings {
     /// Сочетание «показать / скрыть»; None — по умолчанию ([`crate::hotkey::DEFAULT`]).
     pub hotkey: Option<String>,
+    /// Свои сочетания для управления музыкой; по умолчанию нет (есть медиаклавиши).
+    pub hotkey_play_pause: Option<String>,
+    pub hotkey_next: Option<String>,
+    pub hotkey_previous: Option<String>,
     /// Где окно было в последний раз: левый верхний угол. На Windows — физические
     /// пиксели экрана, на macOS — точки.
     pub window: Option<[i32; 2]>,
 }
 
 impl Settings {
-    pub fn hotkey(&self) -> &str {
-        self.hotkey.as_deref().unwrap_or(crate::hotkey::DEFAULT)
+    /// Сочетание для действия; у «показать / скрыть» оно есть всегда.
+    pub fn hotkey(&self, action: Action) -> Option<&str> {
+        match action {
+            Action::ToggleWindow => Some(self.hotkey.as_deref().unwrap_or(crate::hotkey::DEFAULT)),
+            Action::PlayPause => self.hotkey_play_pause.as_deref(),
+            Action::Next => self.hotkey_next.as_deref(),
+            Action::Previous => self.hotkey_previous.as_deref(),
+        }
+    }
+
+    pub fn set_hotkey(&mut self, action: Action, spec: Option<String>) {
+        *match action {
+            Action::ToggleWindow => &mut self.hotkey,
+            Action::PlayPause => &mut self.hotkey_play_pause,
+            Action::Next => &mut self.hotkey_next,
+            Action::Previous => &mut self.hotkey_previous,
+        } = spec;
     }
 }
 

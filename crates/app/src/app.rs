@@ -12,8 +12,9 @@ use yminip_core::audio::{Loaded, Player, Start};
 use yminip_core::auth::{self, DeviceCode, Poll};
 use yminip_core::config::Settings;
 use yminip_core::cover::Cover;
-use yminip_core::hotkey::Hotkey;
-use yminip_core::model::Track;
+use yminip_core::hotkey::{self, Action, Hotkeys};
+use yminip_core::model::{Account, Track};
+use yminip_core::tray::{Tray, TrayAction};
 use yminip_core::{Error, ErrorKind, Result, config};
 
 use crate::bg::{self, Slot};
@@ -34,6 +35,14 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 const PREV_RESTARTS_AFTER: Duration = Duration::from_secs(3);
 /// Сколько длится смена цветов между треками.
 const FADE: Duration = Duration::from_millis(300);
+
+/// Что раскрыто под мини-баром.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Panel {
+    None,
+    Search,
+    Settings,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Playback {
@@ -58,11 +67,17 @@ pub struct App {
     /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
     pub(crate) visible: bool,
     settings: Settings,
-    /// Держит регистрацию «показать / скрыть» в системе. Без неё окно не прячется:
+    /// Глобальные сочетания. Без «показать / скрыть» и без трея окно не прячется:
     /// иначе его потом не вернуть (кнопки в панели задач нет).
-    hotkey: Option<Hotkey>,
-    /// Почему горячая клавиша не работает: показывается, пока нет других ошибок.
+    hotkeys: Option<Hotkeys>,
+    /// Почему «показать / скрыть» не работает: показывается, пока нет других ошибок.
     hotkey_problem: Option<String>,
+    /// Ошибки сочетаний по действиям (в порядке `Action::ALL`), для настроек.
+    pub(crate) hotkey_errors: [Option<String>; 4],
+    /// Какое сочетание сейчас записывается в настройках.
+    pub(crate) recording: Option<Action>,
+    tray: Option<Tray>,
+    pub(crate) account: Option<Account>,
     events: Option<mpsc::UnboundedSender<Message>>,
     pub(crate) look: Look,
     fade: Option<Fade>,
@@ -77,7 +92,7 @@ pub struct App {
     device_retries: u8,
     resume: Option<Resume>,
 
-    pub(crate) expanded: bool,
+    pub(crate) panel: Panel,
     pub(crate) query: String,
     query_seq: u64,
     pub(crate) searching: bool,
@@ -141,7 +156,13 @@ pub enum Message {
     Key(keyboard::Event),
     Escape,
     /// Нажата глобальная горячая клавиша.
-    Hotkey,
+    Hotkey(Action),
+    Tray(TrayAction),
+    ToggleSettings,
+    /// Записать сочетание для действия: следующее нажатие.
+    Record(Action),
+    Account(Result<Account>),
+    Logout,
     Unfocused,
     /// Где окно было, когда его скрыли.
     Moved(Option<[i32; 2]>),
@@ -182,19 +203,18 @@ impl App {
         let height = if api.is_some() { COLLAPSED } else { LOGIN };
         let (_, open) = window::open(window_settings(height));
         // boot идёт в главном потоке, там же цикл событий: туда система шлёт нажатия.
-        let (hotkey, hotkey_problem) = match Hotkey::register(settings.hotkey()) {
-            Ok(h) => (Some(h), None),
-            Err(e) => {
-                log(&e);
-                (None, Some(e.to_string()))
-            }
-        };
+        let (hotkeys, hotkey_errors) = register_hotkeys(&settings);
+        let hotkey_problem = hotkey_errors[0].clone();
         let mut app = Self {
             window: None,
             visible: true,
             settings,
-            hotkey,
+            hotkeys,
             hotkey_problem,
+            hotkey_errors,
+            recording: None,
+            tray: None,
+            account: None,
             events: None,
             look: Look::default(),
             fade: None,
@@ -205,7 +225,7 @@ impl App {
             player_seq: 0,
             device_retries: 0,
             resume: None,
-            expanded: false,
+            panel: Panel::None,
             query: String::new(),
             query_seq: 0,
             searching: false,
@@ -226,7 +246,7 @@ impl App {
         let start = if app.api.is_none() {
             app.request_code()
         } else {
-            Task::none()
+            app.fetch_account()
         };
         (app, Task::batch([open.map(Message::Opened), start]))
     }
@@ -250,7 +270,24 @@ impl App {
 
     /// Что показать в строке состояния: ошибку, а если её нет — проблему с горячей клавишей.
     pub fn notice(&self) -> Option<&str> {
-        self.error.or(self.hotkey_problem.as_deref())
+        let no_plus = self.account.as_ref().is_some_and(|a| !a.has_plus);
+        self.error
+            .or(self.hotkey_problem.as_deref())
+            .or(no_plus.then_some("Без Плюса играют только отрывки треков"))
+    }
+
+    /// Сочетание действия из настроек.
+    pub fn hotkey(&self, a: Action) -> Option<&str> {
+        self.settings.hotkey(a)
+    }
+
+    /// Окно можно прятать, только если его есть чем вернуть: треем или сочетанием.
+    fn can_hide(&self) -> bool {
+        self.tray.is_some()
+            || self
+                .hotkeys
+                .as_ref()
+                .is_some_and(|h| h.is_set(Action::ToggleWindow))
     }
 
     /// Сколько раз в секунду нужны сообщения `Frame`: смена цветов идёт плавно,
@@ -283,23 +320,33 @@ impl App {
                     .chain(window::set_mode(id, window::Mode::Windowed))
                     .chain(window::gain_focus(id))
             }
-            // Пока нет трея, закрыть окно (Alt+F4) — значит выйти: иначе музыку
-            // не остановить ничем, кроме диспетчера задач.
-            Message::CloseRequested => match self.window {
-                Some(id) => crate::sys::position(id).map(Message::Quit),
-                None => iced::exit(),
-            },
+            // Закрыть окно (Alt+F4) — спрятать его в трей. Без трея — выйти: иначе
+            // музыку не остановить ничем, кроме диспетчера задач.
+            Message::CloseRequested if self.tray.is_some() => self.hide(),
+            Message::CloseRequested => self.quit(),
             Message::Quit(at) => {
                 self.remember(at);
                 iced::exit()
             }
             // Канал событий готов: теперь звуку есть куда сообщать о конце трека.
             Message::Events(tx) => {
-                if let Some(h) = &self.hotkey {
+                if let Some(h) = &self.hotkeys {
                     let tx = tx.clone();
-                    h.on_press(move || {
-                        let _ = tx.unbounded_send(Message::Hotkey);
+                    h.on_press(move |a| {
+                        let _ = tx.unbounded_send(Message::Hotkey(a));
                     });
+                }
+                // Трей создаём здесь, а не в boot: на macOS иконка появляется, только если
+                // цикл событий уже запущен.
+                match Tray::new() {
+                    Ok(t) => {
+                        let tx = tx.clone();
+                        t.on_action(move |a| {
+                            let _ = tx.unbounded_send(Message::Tray(a));
+                        });
+                        self.tray = Some(t);
+                    }
+                    Err(e) => log(&e),
                 }
                 self.events = Some(tx);
                 self.open_player();
@@ -312,13 +359,50 @@ impl App {
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::Key(event) => self.key(event),
             Message::Escape => self.escape(),
-            Message::Hotkey => {
-                if self.visible {
-                    self.hide()
-                } else {
-                    self.show()
+            // Во время записи сочетания нажали уже назначенное: система отдала его нам.
+            Message::Hotkey(pressed) if self.recording.is_some() => {
+                if let Some(a) = self.recording.take()
+                    && a != pressed
+                {
+                    self.hotkey_errors[slot(a)] =
+                        Some(format!("Уже назначено: {}", pressed.label()));
                 }
+                Task::none()
             }
+            Message::Hotkey(Action::ToggleWindow) | Message::Tray(TrayAction::Toggle) => {
+                self.toggle_window()
+            }
+            Message::Hotkey(Action::PlayPause) => self.update(Message::Toggle),
+            Message::Hotkey(Action::Next) => self.update(Message::Next),
+            Message::Hotkey(Action::Previous) => self.update(Message::Prev),
+            Message::Tray(TrayAction::Settings) => {
+                let show = self.show();
+                Task::batch([show, self.set_panel(Panel::Settings)])
+            }
+            Message::Tray(TrayAction::Quit) => self.quit(),
+            Message::ToggleSettings if self.api.is_some() => {
+                self.set_panel(if self.panel == Panel::Settings {
+                    Panel::None
+                } else {
+                    Panel::Settings
+                })
+            }
+            Message::ToggleSettings => Task::none(),
+            Message::Record(a) => {
+                self.recording = Some(a);
+                self.hotkey_errors[slot(a)] = None;
+                Task::none()
+            }
+            Message::Account(Ok(account)) => {
+                self.account = Some(account);
+                Task::none()
+            }
+            Message::Account(Err(e)) if e.kind == ErrorKind::Auth => self.fail(e),
+            Message::Account(Err(e)) => {
+                log(&e);
+                Task::none()
+            }
+            Message::Logout => self.logout(false),
             // Как Spotlight: кликнул в другое окно — плеер прячется. Кроме входа:
             // там пользователь уходит в браузер вводить код и смотрит на него.
             Message::Unfocused if self.visible && self.api.is_some() => self.hide(),
@@ -356,7 +440,11 @@ impl App {
             }
             Message::Polled(..) => Task::none(),
 
-            Message::ToggleSearch => self.set_expanded(!self.expanded),
+            Message::ToggleSearch => self.set_panel(if self.panel == Panel::Search {
+                Panel::None
+            } else {
+                Panel::Search
+            }),
             Message::Query(q) => {
                 self.query = q;
                 self.query_seq += 1;
@@ -392,7 +480,7 @@ impl App {
                 // Волну, которая ещё грузится, отменяем: выбран конкретный трек.
                 self.wave_starting = false;
                 self.wave_seq += 1;
-                Task::batch([self.play_at(i), self.set_expanded(false)])
+                Task::batch([self.play_at(i), self.set_panel(Panel::None)])
             }
             Message::Pick(_) => Task::none(),
             Message::Hover(i) => {
@@ -607,7 +695,7 @@ impl App {
                     seq: self.login.seq,
                     ..Login::default()
                 };
-                self.resize()
+                Task::batch([self.resize(), self.fetch_account()])
             }
             Poll::Failed(e) => {
                 eprintln!("yminip: вход: {e}");
@@ -667,8 +755,12 @@ impl App {
     /// Клавиши, которые не забрал виджет (поле поиска).
     fn key(&mut self, event: keyboard::Event) -> Task<Message> {
         use keyboard::key::Named;
+        if let Some(a) = self.recording {
+            return self.record(a, event);
+        }
         let keyboard::Event::KeyPressed {
             key,
+            physical_key,
             text,
             modifiers,
             ..
@@ -676,26 +768,35 @@ impl App {
         else {
             return Task::none();
         };
+        // Ctrl+, (⌘, на Mac) — настройки, как принято в программах. Клавишу сверяем
+        // физическую: в русской раскладке на ней «б», а не запятая.
+        if modifiers.command()
+            && physical_key == keyboard::key::Physical::Code(keyboard::key::Code::Comma)
+        {
+            return self.update(Message::ToggleSettings);
+        }
+        let expanded = self.panel == Panel::Search;
         match key.as_ref() {
-            keyboard::Key::Named(Named::Space) if !self.expanded && self.api.is_some() => {
+            keyboard::Key::Named(Named::Space)
+                if self.panel != Panel::Search && self.api.is_some() =>
+            {
                 self.update(Message::Toggle)
             }
-            keyboard::Key::Named(Named::ArrowDown) if self.expanded && !self.results.is_empty() => {
-                self.select(
+            keyboard::Key::Named(Named::ArrowDown) if expanded && !self.results.is_empty() => self
+                .select(
                     self.selected
                         .map_or(0, |i| (i + 1).min(self.results.len() - 1)),
-                )
-            }
-            keyboard::Key::Named(Named::ArrowUp) if self.expanded && !self.results.is_empty() => {
+                ),
+            keyboard::Key::Named(Named::ArrowUp) if expanded && !self.results.is_empty() => {
                 self.select(self.selected.map_or(0, |i| i.saturating_sub(1)))
             }
             // Начал печатать в свёрнутом виде — открываем поиск с этой буквой.
-            _ if !self.expanded && self.api.is_some() && !modifiers.command() => {
+            _ if self.panel == Panel::None && self.api.is_some() && !modifiers.command() => {
                 match text.filter(|t| t.chars().all(|c| !c.is_control())) {
                     Some(t) => {
                         self.query = t.to_string();
                         Task::batch([
-                            self.set_expanded(true),
+                            self.set_panel(Panel::Search),
                             self.update(Message::Query(self.query.clone())),
                         ])
                     }
@@ -707,11 +808,111 @@ impl App {
     }
 
     fn escape(&mut self) -> Task<Message> {
-        if self.expanded {
-            self.set_expanded(false)
+        if self.recording.take().is_some() {
+            Task::none()
+        } else if self.panel != Panel::None {
+            self.set_panel(Panel::None)
         } else {
             self.hide()
         }
+    }
+
+    /// Нажатие во время записи сочетания для `a`.
+    fn record(&mut self, a: Action, event: keyboard::Event) -> Task<Message> {
+        use keyboard::key::Named;
+        let keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            ..
+        } = event
+        else {
+            return Task::none();
+        };
+        match key.as_ref() {
+            // Сам по себе модификатор — ждём основную клавишу.
+            keyboard::Key::Named(
+                Named::Shift | Named::Control | Named::Alt | Named::Super | Named::Meta,
+            ) => {
+                return Task::none();
+            }
+            keyboard::Key::Named(Named::Backspace | Named::Delete) if a != Action::ToggleWindow => {
+                self.recording = None;
+                self.apply_hotkey(a, None);
+                return Task::none();
+            }
+            _ => {}
+        }
+        let keyboard::key::Physical::Code(code) = physical_key else {
+            return Task::none();
+        };
+        let mods = hotkey::Mods {
+            ctrl: modifiers.control(),
+            alt: modifiers.alt(),
+            shift: modifiers.shift(),
+            logo: modifiers.logo(),
+        };
+        match hotkey::from_press(mods, &format!("{code:?}")) {
+            Some(spec) => {
+                self.recording = None;
+                self.apply_hotkey(a, Some(spec));
+            }
+            None => self.hotkey_errors[slot(a)] = Some(NEEDS_MODIFIER.into()),
+        }
+        Task::none()
+    }
+
+    /// Назначить сочетание действию: проверить, что оно не занято другим действием,
+    /// зарегистрировать в системе и сохранить.
+    fn apply_hotkey(&mut self, a: Action, spec: Option<String>) {
+        let i = slot(a);
+        if let Some(s) = &spec
+            && let Some(other) = Action::ALL
+                .into_iter()
+                .find(|&o| o != a && self.settings.hotkey(o).is_some_and(|x| hotkey::same(x, s)))
+        {
+            self.hotkey_errors[i] = Some(format!("Уже назначено: {}", other.label()));
+            return;
+        }
+        let Some(h) = &mut self.hotkeys else { return };
+        match h.set(a, spec.as_deref()) {
+            Ok(()) => {
+                self.hotkey_errors[i] = None;
+                if a == Action::ToggleWindow {
+                    self.hotkey_problem = None;
+                }
+                // Файл перечитываем: его могли поправить руками, пока плеер работал.
+                self.settings = config::load_settings();
+                self.settings.set_hotkey(a, spec);
+                if let Err(e) = config::save_settings(&self.settings) {
+                    log(&e);
+                }
+            }
+            Err(e) => self.hotkey_errors[i] = Some(e.to_string()),
+        }
+    }
+
+    fn toggle_window(&mut self) -> Task<Message> {
+        if self.visible {
+            self.hide()
+        } else {
+            self.show()
+        }
+    }
+
+    /// Выйти, запомнив, где было окно.
+    fn quit(&mut self) -> Task<Message> {
+        match self.window {
+            Some(id) if self.visible => crate::sys::position(id).map(Message::Quit),
+            _ => iced::exit(),
+        }
+    }
+
+    fn fetch_account(&self) -> Task<Message> {
+        let Some(api) = self.api.clone() else {
+            return Task::none();
+        };
+        Task::perform(bg::run(move || api.account()), Message::Account)
     }
 
     /// Запомнить, где окно (если оно не свёрнуто и место изменилось). Файл перечитываем
@@ -730,11 +931,8 @@ impl App {
     /// Спрятать окно. Пока оно скрыто, ничего не рисуется: подписка на кадры снята,
     /// визуализатор не заказывает перерисовок, а звук перестаёт копить семплы для спектра.
     fn hide(&mut self) -> Task<Message> {
-        // Без горячей клавиши спрятанное окно не вернуть: не прячем.
-        let Some(id) = self
-            .window
-            .filter(|_| self.visible && self.hotkey.is_some())
-        else {
+        // Без трея и горячей клавиши спрятанное окно не вернуть: не прячем.
+        let Some(id) = self.window.filter(|_| self.visible && self.can_hide()) else {
             return Task::none();
         };
         self.visible = false;
@@ -744,8 +942,9 @@ impl App {
         if let Some(p) = &self.player {
             p.set_analysis(false);
         }
-        let collapse = if self.expanded {
-            self.set_expanded(false)
+        self.recording = None;
+        let collapse = if self.panel != Panel::None {
+            self.set_panel(Panel::None)
         } else {
             Task::none()
         };
@@ -847,10 +1046,18 @@ impl App {
             self.error = Some(human(&e));
             return Task::none();
         }
+        self.logout(true)
+    }
+
+    /// Выйти из аккаунта: забыть токен, остановить музыку, показать вход.
+    /// `expired` — вход кончился сам, а не пользователь вышел.
+    fn logout(&mut self, expired: bool) -> Task<Message> {
         config::clear_token();
         self.api = None;
+        self.account = None;
         self.error = None;
-        self.expanded = false;
+        self.recording = None;
+        self.panel = Panel::None;
         if let Some(p) = &self.player {
             p.stop();
         }
@@ -861,8 +1068,8 @@ impl App {
         self.cover = None;
         self.look = Look::default();
         self.fade = None;
+        self.login.expired = expired;
         let code = self.request_code();
-        self.login.expired = true;
         Task::batch([self.resize(), code])
     }
 
@@ -876,10 +1083,13 @@ impl App {
         Task::perform(bg::run(auth::request_code), move |r| Message::Code(seq, r))
     }
 
-    fn set_expanded(&mut self, expanded: bool) -> Task<Message> {
-        self.expanded = expanded;
+    fn set_panel(&mut self, panel: Panel) -> Task<Message> {
+        self.panel = panel;
+        if panel != Panel::Settings {
+            self.recording = None;
+        }
         let resize = self.resize();
-        if expanded {
+        if panel == Panel::Search {
             Task::batch([
                 resize,
                 operation::focus(SEARCH_ID),
@@ -895,10 +1105,10 @@ impl App {
         let Some(id) = self.window else {
             return Task::none();
         };
-        let height = match (self.api.is_some(), self.expanded) {
+        let height = match (self.api.is_some(), self.panel) {
             (false, _) => LOGIN,
-            (true, true) => EXPANDED,
-            (true, false) => COLLAPSED,
+            (true, Panel::None) => COLLAPSED,
+            (true, _) => EXPANDED,
         };
         window::resize(id, Size::new(WIDTH, height))
     }
@@ -1060,6 +1270,37 @@ fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<
         _ => None,
     }
 }
+
+/// Зарегистрировать сочетания из настроек. Ошибки — по действиям, в порядке `Action::ALL`.
+fn register_hotkeys(settings: &Settings) -> (Option<Hotkeys>, [Option<String>; 4]) {
+    let mut errors: [Option<String>; 4] = Default::default();
+    let mut hotkeys = match Hotkeys::new() {
+        Ok(h) => h,
+        Err(e) => {
+            log(&e);
+            errors[0] = Some(e.to_string());
+            return (None, errors);
+        }
+    };
+    for (i, a) in Action::ALL.into_iter().enumerate() {
+        if let Err(e) = hotkeys.set(a, settings.hotkey(a)) {
+            log(&e);
+            errors[i] = Some(e.to_string());
+        }
+    }
+    (Some(hotkeys), errors)
+}
+
+/// Место действия в `Action::ALL` (и в `hotkey_errors`).
+pub fn slot(a: Action) -> usize {
+    Action::ALL.iter().position(|&x| x == a).unwrap_or(0)
+}
+
+const NEEDS_MODIFIER: &str = if cfg!(target_os = "macos") {
+    "Нужна клавиша вместе с ⌃, ⌥, ⇧ или ⌘"
+} else {
+    "Нужна клавиша вместе с Ctrl, Alt, Shift или Win"
+};
 
 /// Сколько раз пробовать открыть пропавшее звуковое устройство.
 const DEVICE_RETRIES: u8 = 5;

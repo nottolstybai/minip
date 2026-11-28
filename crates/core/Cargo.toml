@@ -21,3 +21,4 @@ rtrb = "0.4"
 realfft = { version = "3.5", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 global-hotkey = "0.10"
+tray-icon = { version = "0.27", default-features = false }

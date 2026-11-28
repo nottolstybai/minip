@@ -18,6 +18,7 @@ pub enum Icon {
     Next,
     Wave,
     Search,
+    Settings,
 }
 
 /// Иконка, нарисованная линиями: не зависит от того, есть ли нужный символ в шрифте.
@@ -104,6 +105,13 @@ impl canvas::Program<Message> for IconPaint {
                         &Path::line(Point::new(15.0, 15.0), Point::new(20.0, 20.0)),
                         stroke,
                     );
+                }
+                // Три ползунка: «настройки» без шестерёнки, которую трудно прочитать в 18 пикселях.
+                Icon::Settings => {
+                    for (y, knob) in [(7.0, 15.0), (12.0, 8.5), (17.0, 13.0)] {
+                        f.stroke(&Path::line(Point::new(4.0, y), Point::new(20.0, y)), stroke);
+                        f.fill(&Path::circle(Point::new(knob, y), 2.6), self.color);
+                    }
                 }
             }
         });

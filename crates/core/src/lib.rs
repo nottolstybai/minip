@@ -18,6 +18,7 @@ mod error;
 pub mod hotkey;
 mod http;
 pub mod model;
+pub mod tray;
 
 pub use error::{Error, ErrorKind, Result};
 

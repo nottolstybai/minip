@@ -12,9 +12,10 @@ use iced::{
     alignment, border, gradient,
 };
 
-use crate::app::{App, LIST_ID, Message, Playback, Row, SEARCH_ID};
+use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID, slot};
 use crate::look::{self, Look, MEDIUM, size};
 use crate::widgets::{Icon, IconPaint, Timeline};
+use yminip_core::hotkey::{self, Action};
 
 // Размеры. Высота окна считается из них же: иначе нижний ряд сплющивается,
 // если окно хоть на пиксель ниже содержимого.
@@ -39,7 +40,11 @@ pub const ROW_PITCH: f32 = ROW_H + ROW_GAP;
 /// Список показывает пять строк.
 pub const LIST_H: f32 = 5.0 * ROW_PITCH - ROW_GAP;
 pub const COLLAPSED: f32 = PAD + COVER + GAP_TOP + TIMELINE + GAP_BOTTOM + BUTTON + PAD_BOTTOM;
-pub const EXPANDED: f32 = COLLAPSED + SEARCH_GAP + INPUT + LIST_GAP + LIST_H;
+/// Высота раскрытой части: поиск или настройки.
+const DRAWER: f32 = INPUT + LIST_GAP + LIST_H;
+pub const EXPANDED: f32 = COLLAPSED + SEARCH_GAP + DRAWER;
+/// Строка с сочетанием в настройках.
+const HOTKEY_ROW: f32 = 34.0;
 pub const LOGIN: f32 = 140.0;
 /// Длинный текст не обрезается посреди буквы, а растворяется на этой ширине.
 const FADE_W: f32 = 24.0;
@@ -51,12 +56,18 @@ pub fn root(app: &App) -> Element<'_, Message> {
             .height(Length::Fill)
             .align_y(alignment::Vertical::Center)
             .into()
-    } else if app.expanded {
-        column![player(app), Space::new().height(SEARCH_GAP), search(app)].into()
     } else {
-        // Тоже колонка, чтобы визуализатор оставался на том же месте в дереве виджетов
-        // и не терял своё состояние, когда поиск открывают и закрывают.
-        column![player(app)].into()
+        // Всегда колонка с мини-баром первым: визуализатор остаётся на том же месте
+        // в дереве виджетов и не теряет своё состояние, когда что-то раскрывают.
+        match app.panel {
+            Panel::None => column![player(app)].into(),
+            Panel::Search => {
+                column![player(app), Space::new().height(SEARCH_GAP), search(app)].into()
+            }
+            Panel::Settings => {
+                column![player(app), Space::new().height(SEARCH_GAP), settings(app)].into()
+            }
+        }
     };
     let panel = container(content)
         .padding(Padding {
@@ -262,7 +273,14 @@ fn player(app: &App) -> Element<'_, Message> {
             Icon::Search,
             ICON,
             Some(Message::ToggleSearch),
-            app.expanded
+            app.panel == Panel::Search
+        ),
+        icon_button(
+            look,
+            Icon::Settings,
+            ICON,
+            Some(Message::ToggleSettings),
+            app.panel == Panel::Settings
         ),
     ]
     .spacing(4)
@@ -351,6 +369,93 @@ fn search(app: &App) -> Element<'_, Message> {
 }
 
 /// Строка результата. Наведение мышью выбирает её, как стрелки: подсветка одна.
+/// Настройки: сочетания клавиш и аккаунт.
+fn settings(app: &App) -> Element<'_, Message> {
+    let look = &app.look;
+    let hotkeys = column(Action::ALL.into_iter().map(|a| hotkey_row(app, a)));
+    let hint = if app.recording.is_some() {
+        "Нажми сочетание. Esc — отмена, Backspace — убрать"
+    } else {
+        "Нажми на сочетание, чтобы поменять его"
+    };
+    let account: Element<_> = match &app.account {
+        Some(a) => row![
+            column![
+                text(a.name.as_str()).font(MEDIUM).size(size::BODY),
+                text(if a.has_plus {
+                    "Плюс подключён"
+                } else {
+                    "Без Плюса: только отрывки треков"
+                })
+                .size(size::SMALL)
+                .color(look.dim),
+            ]
+            .spacing(2)
+            .width(Length::Fill),
+            pill(look, None, "Выйти", Some(Message::Logout), Pill::Ghost),
+        ]
+        .align_y(Alignment::Center)
+        .into(),
+        None => row![
+            Space::new().width(Length::Fill),
+            pill(look, None, "Выйти", Some(Message::Logout), Pill::Ghost),
+        ]
+        .into(),
+    };
+    container(
+        column![
+            hotkeys,
+            text(hint).size(size::SMALL).color(look.dim),
+            Space::new().height(Length::Fill),
+            account,
+        ]
+        .spacing(8),
+    )
+    .padding([0, 2])
+    .height(DRAWER)
+    .into()
+}
+
+/// Действие и его сочетание. Клик по сочетанию — записать новое.
+fn hotkey_row(app: &App, a: Action) -> Element<'_, Message> {
+    let look = &app.look;
+    let recording = app.recording == Some(a);
+    let spec = app.hotkey(a);
+    let (label, color) = match (recording, spec) {
+        (true, _) => ("Нажми сочетание…".to_string(), look.text),
+        (false, Some(s)) => (hotkey::display(s), look.text),
+        (false, None) => ("Не задано".to_string(), look.dim),
+    };
+    let chip = button(text(label).size(size::BODY).font(MEDIUM).color(color))
+        .padding([5, 11])
+        .on_press(Message::Record(a))
+        .style(move |_, status| {
+            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let accent = look.accent();
+            button::Style {
+                background: Some(
+                    match (recording, hovered) {
+                        (true, _) => Color { a: 0.14, ..accent },
+                        (false, true) => look::SELECTED,
+                        (false, false) => look::REST,
+                    }
+                    .into(),
+                ),
+                border: border::rounded(999)
+                    .width(if recording { 1 } else { 0 })
+                    .color(accent),
+                ..Default::default()
+            }
+        });
+    let line = row![text(a.label()).size(size::BODY).width(Length::Fill), chip]
+        .align_y(Alignment::Center)
+        .height(HOTKEY_ROW);
+    match &app.hotkey_errors[slot(a)] {
+        Some(e) => column![line, text(e.as_str()).size(size::SMALL).color(look::ERROR)].into(),
+        None => line.into(),
+    }
+}
+
 fn result_row<'a>(
     look: &'a Look,
     row: &'a Row,
