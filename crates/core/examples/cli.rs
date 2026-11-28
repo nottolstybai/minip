@@ -152,7 +152,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     let loaded = yminip_core::audio::Player::load(&stream.url)?;
     println!("загрузка до старта: {} мс", t0.elapsed().as_millis());
     let (end_tx, end_rx) = std::sync::mpsc::channel();
-    player.play(loaded, move || {
+    player.play(loaded, yminip_core::audio::Start::default(), move || {
         let _ = end_tx.send(());
     })?;
     if quiet {

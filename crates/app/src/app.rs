@@ -8,7 +8,7 @@ use iced::futures::{SinkExt as _, StreamExt as _};
 use iced::widget::{image, operation, scrollable};
 use iced::{Size, Subscription, Task, event, keyboard, window};
 use yminip_core::api::{Api, WaveBatch};
-use yminip_core::audio::{Loaded, Player};
+use yminip_core::audio::{Loaded, Player, Start};
 use yminip_core::auth::{self, DeviceCode, Poll};
 use yminip_core::config::Settings;
 use yminip_core::cover::Cover;
@@ -56,10 +56,13 @@ pub struct Row {
 pub struct App {
     window: Option<window::Id>,
     /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
-    visible: bool,
+    pub(crate) visible: bool,
     settings: Settings,
-    /// Держит регистрацию «показать / скрыть» в системе.
+    /// Держит регистрацию «показать / скрыть» в системе. Без неё окно не прячется:
+    /// иначе его потом не вернуть (кнопки в панели задач нет).
     hotkey: Option<Hotkey>,
+    /// Почему горячая клавиша не работает: показывается, пока нет других ошибок.
+    hotkey_problem: Option<String>,
     events: Option<mpsc::UnboundedSender<Message>>,
     pub(crate) look: Look,
     fade: Option<Fade>,
@@ -70,6 +73,8 @@ pub struct App {
     player: Option<Player>,
     /// Номер открытия звукового устройства: старые сообщения о его потере отбрасываются.
     player_seq: u64,
+    /// Сколько ещё раз пробовать открыть пропавшее устройство (раз в 2 секунды).
+    device_retries: u8,
     resume: Option<Resume>,
 
     pub(crate) expanded: bool,
@@ -85,6 +90,8 @@ pub struct App {
     pub(crate) index: Option<usize>,
     pub(crate) wave: Option<Wave>,
     pub(crate) wave_starting: bool,
+    /// Номер запроса волны: ответ на старый запрос не заменит очередь.
+    wave_seq: u64,
     /// Номер запуска трека: растёт с каждым треком, ответы для прошлых отбрасываются.
     seq: u64,
     pub(crate) state: Playback,
@@ -137,7 +144,9 @@ pub enum Message {
     Hotkey,
     Unfocused,
     /// Где окно было, когда его скрыли.
-    Moved(Option<iced::Point>),
+    Moved(Option<[i32; 2]>),
+    /// Окно закрывают (Alt+F4): запомнить, где оно было, и выйти.
+    Quit(Option<[i32; 2]>),
 
     Code(u64, Result<DeviceCode>),
     Polled(u64, Poll),
@@ -154,7 +163,7 @@ pub enum Message {
     ListScrolled(f32),
 
     StartWave,
-    WaveLoaded(Result<WaveBatch>),
+    WaveLoaded(u64, Result<WaveBatch>),
     WaveMore(Result<WaveBatch>),
     Loaded(u64, Slot<Result<Loaded>>),
     Cover(u64, Result<Arc<Cover>>),
@@ -171,13 +180,13 @@ impl App {
         let api = config::load_token().map(|t| Api::new(t.access));
         let settings = config::load_settings();
         let height = if api.is_some() { COLLAPSED } else { LOGIN };
-        let (_, open) = window::open(window_settings(height, settings.window));
+        let (_, open) = window::open(window_settings(height));
         // boot идёт в главном потоке, там же цикл событий: туда система шлёт нажатия.
-        let (hotkey, error) = match Hotkey::register(settings.hotkey()) {
+        let (hotkey, hotkey_problem) = match Hotkey::register(settings.hotkey()) {
             Ok(h) => (Some(h), None),
             Err(e) => {
                 log(&e);
-                (None, Some(HOTKEY_BUSY))
+                (None, Some(e.to_string()))
             }
         };
         let mut app = Self {
@@ -185,14 +194,16 @@ impl App {
             visible: true,
             settings,
             hotkey,
+            hotkey_problem,
             events: None,
             look: Look::default(),
             fade: None,
             api,
             login: Login::default(),
-            error,
+            error: None,
             player: None,
             player_seq: 0,
+            device_retries: 0,
             resume: None,
             expanded: false,
             query: String::new(),
@@ -206,6 +217,7 @@ impl App {
             index: None,
             wave: None,
             wave_starting: false,
+            wave_seq: 0,
             seq: 0,
             state: Playback::Idle,
             position: Duration::ZERO,
@@ -232,9 +244,13 @@ impl App {
         self.index.is_some_and(|i| i + 1 < self.queue.len()) || self.wave.is_some()
     }
 
-    /// Нужны ли кадры: окно видно и что-то движется.
     pub fn player(&self) -> Option<&Player> {
         self.player.as_ref()
+    }
+
+    /// Что показать в строке состояния: ошибку, а если её нет — проблему с горячей клавишей.
+    pub fn notice(&self) -> Option<&str> {
+        self.error.or(self.hotkey_problem.as_deref())
     }
 
     /// Сколько раз в секунду нужны сообщения `Frame`: смена цветов идёт плавно,
@@ -254,13 +270,29 @@ impl App {
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
+            // Окно открывается скрытым: сначала ставим его на запомненное место (если оно
+            // ещё на экране), потом показываем — без прыжка из угла в угол.
             Message::Opened(id) => {
                 self.window = Some(id);
-                Task::batch([crate::sys::style_window(id), window::gain_focus(id)])
+                let place = match self.settings.window {
+                    Some(at) => crate::sys::place(id, at),
+                    None => Task::none(),
+                };
+                crate::sys::style_window(id)
+                    .chain(place)
+                    .chain(window::set_mode(id, window::Mode::Windowed))
+                    .chain(window::gain_focus(id))
             }
             // Пока нет трея, закрыть окно (Alt+F4) — значит выйти: иначе музыку
             // не остановить ничем, кроме диспетчера задач.
-            Message::CloseRequested => iced::exit(),
+            Message::CloseRequested => match self.window {
+                Some(id) => crate::sys::position(id).map(Message::Quit),
+                None => iced::exit(),
+            },
+            Message::Quit(at) => {
+                self.remember(at);
+                iced::exit()
+            }
             // Канал событий готов: теперь звуку есть куда сообщать о конце трека.
             Message::Events(tx) => {
                 if let Some(h) = &self.hotkey {
@@ -291,14 +323,10 @@ impl App {
             // там пользователь уходит в браузер вводить код и смотрит на него.
             Message::Unfocused if self.visible && self.api.is_some() => self.hide(),
             Message::Unfocused => Task::none(),
-            Message::Moved(Some(at)) => {
-                self.settings.window = Some([at.x, at.y]);
-                if let Err(e) = config::save_settings(&self.settings) {
-                    log(&e);
-                }
+            Message::Moved(at) => {
+                self.remember(at);
                 Task::none()
             }
-            Message::Moved(None) => Task::none(),
 
             Message::Code(seq, res) if seq == self.login.seq && self.api.is_none() => match res {
                 Ok(code) => {
@@ -361,6 +389,9 @@ impl App {
             Message::Pick(i) if i < self.results.len() => {
                 self.queue = self.results.clone();
                 self.wave = None;
+                // Волну, которая ещё грузится, отменяем: выбран конкретный трек.
+                self.wave_starting = false;
+                self.wave_seq += 1;
                 Task::batch([self.play_at(i), self.set_expanded(false)])
             }
             Message::Pick(_) => Task::none(),
@@ -378,10 +409,15 @@ impl App {
                     return Task::none();
                 };
                 self.wave_starting = true;
+                self.wave_seq += 1;
+                let seq = self.wave_seq;
                 self.error = None;
-                Task::perform(bg::run(move || api.wave_start()), Message::WaveLoaded)
+                Task::perform(bg::run(move || api.wave_start()), move |r| {
+                    Message::WaveLoaded(seq, r)
+                })
             }
-            Message::WaveLoaded(res) => {
+            Message::WaveLoaded(seq, _) if seq != self.wave_seq => Task::none(),
+            Message::WaveLoaded(_, res) => {
                 self.wave_starting = false;
                 match res {
                     Ok(batch) => {
@@ -448,10 +484,28 @@ impl App {
             // Звуковое устройство пропало или сменилось (наушники): открываем заново
             // и продолжаем трек с того же места и в том же состоянии.
             Message::DeviceLost(seq) if seq == self.player_seq => {
-                let (at, paused) = (self.position, self.state == Playback::Paused);
+                // Позицию берём у старого плеера: пока окно скрыто, своя не обновляется,
+                // а старый колбэк перестал считать, когда устройство пропало.
+                let at = self.player.as_ref().map_or(self.position, Player::position);
+                let paused = self.state == Playback::Paused;
                 self.open_player();
+                if self.player.is_none() {
+                    // Устройства пока нет (наушники ещё подключаются): попробуем позже.
+                    if self.device_retries == 0 {
+                        return Task::none();
+                    }
+                    self.device_retries -= 1;
+                    let seq = self.player_seq;
+                    return Task::perform(
+                        bg::run(|| {
+                            std::thread::sleep(Duration::from_secs(2));
+                            Ok(())
+                        }),
+                        move |_| Message::DeviceLost(seq),
+                    );
+                }
                 match self.index {
-                    Some(i) if self.player.is_some() && self.state != Playback::Idle => {
+                    Some(i) if self.state != Playback::Idle => {
                         let task = self.play_at(i);
                         self.resume = Some(Resume {
                             seq: self.seq,
@@ -469,6 +523,7 @@ impl App {
                     let paused = self.state == Playback::Playing;
                     if let Some(p) = &self.player {
                         p.set_paused(paused);
+                        self.position = p.position();
                     }
                     self.state = if paused {
                         Playback::Paused
@@ -484,10 +539,9 @@ impl App {
                 },
                 Playback::Loading => Task::none(),
             },
-            Message::Next => match self.index {
-                Some(i) if i + 1 < self.queue.len() => self.play_at(i + 1),
-                _ => Task::none(),
-            },
+            // В конце очереди волны «вперёд» просит следующий пакет.
+            Message::Next if self.index.is_some() => self.advance(),
+            Message::Next => Task::none(),
             Message::Prev => {
                 let Some(i) = self.index else {
                     return Task::none();
@@ -564,12 +618,26 @@ impl App {
     }
 
     fn loaded(&mut self, seq: u64, slot: Slot<Result<Loaded>>) -> Task<Message> {
-        let (Some(res), Some(p)) = (slot.take(), &self.player) else {
+        let Some(res) = slot.take() else {
             return Task::none();
         };
+        let Some(p) = &self.player else {
+            // Звукового устройства нет: не висеть в «загрузке».
+            self.state = Playback::Idle;
+            self.error = Some(human(&Error::audio("")));
+            return Task::none();
+        };
+        // После переоткрытия устройства — с того же места и в том же состоянии.
+        let start = self
+            .resume
+            .take_if(|r| r.seq == seq)
+            .map_or_else(Start::default, |r| Start {
+                at: r.at,
+                paused: r.paused,
+            });
         let events = self.events.clone();
         let played = res.and_then(|loaded| {
-            p.play(loaded, move || {
+            p.play(loaded, start, move || {
                 if let Some(tx) = &events {
                     let _ = tx.unbounded_send(Message::Ended(seq));
                 }
@@ -577,16 +645,14 @@ impl App {
         });
         match played {
             Ok(()) => {
-                self.state = Playback::Playing;
+                self.state = if start.paused {
+                    Playback::Paused
+                } else {
+                    Playback::Playing
+                };
+                self.position = start.at;
                 self.error = None;
-                if let Some(r) = self.resume.take_if(|r| r.seq == seq) {
-                    p.seek(r.at);
-                    self.position = r.at;
-                    if r.paused {
-                        p.set_paused(true);
-                        self.state = Playback::Paused;
-                    }
-                }
+                self.device_retries = DEVICE_RETRIES;
                 Task::none()
             }
             Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
@@ -648,10 +714,27 @@ impl App {
         }
     }
 
+    /// Запомнить, где окно (если оно не свёрнуто и место изменилось). Файл перечитываем
+    /// перед записью: его могли поправить руками, пока плеер работал.
+    fn remember(&mut self, at: Option<[i32; 2]>) {
+        let Some(at) = at.filter(|&at| self.settings.window != Some(at)) else {
+            return;
+        };
+        self.settings = config::load_settings();
+        self.settings.window = Some(at);
+        if let Err(e) = config::save_settings(&self.settings) {
+            log(&e);
+        }
+    }
+
     /// Спрятать окно. Пока оно скрыто, ничего не рисуется: подписка на кадры снята,
     /// визуализатор не заказывает перерисовок, а звук перестаёт копить семплы для спектра.
     fn hide(&mut self) -> Task<Message> {
-        let Some(id) = self.window.filter(|_| self.visible) else {
+        // Без горячей клавиши спрятанное окно не вернуть: не прячем.
+        let Some(id) = self
+            .window
+            .filter(|_| self.visible && self.hotkey.is_some())
+        else {
             return Task::none();
         };
         self.visible = false;
@@ -668,7 +751,7 @@ impl App {
         };
         Task::batch([
             // Запомнить, куда окно перетащили: в следующий раз оно появится там же.
-            window::position(id).map(Message::Moved),
+            crate::sys::position(id).map(Message::Moved),
             collapse,
             window::set_mode(id, window::Mode::Hidden),
         ])
@@ -681,6 +764,9 @@ impl App {
         self.visible = true;
         if let Some(p) = &self.player {
             p.set_analysis(true);
+            if self.state == Playback::Playing {
+                self.position = p.position();
+            }
         }
         Task::batch([
             window::set_mode(id, window::Mode::Windowed),
@@ -846,6 +932,10 @@ impl App {
         let (Some(api), Some(track)) = (self.api.clone(), self.queue.get(i).cloned()) else {
             return Task::none();
         };
+        // Устройство не открылось раньше (или пропало) — пробуем снова.
+        if self.player.is_none() {
+            self.open_player();
+        }
         // Старый трек замолкает сразу, а не доигрывает, пока грузится новый.
         if let Some(p) = &self.player {
             p.stop();
@@ -935,7 +1025,6 @@ impl App {
         Subscription::batch([
             Subscription::run(events),
             event::listen_with(on_event),
-            window::close_requests().map(|_| Message::CloseRequested),
             match self.ticks() {
                 Some(fps) => Subscription::run_with(fps, ticker),
                 None => Subscription::none(),
@@ -955,6 +1044,7 @@ fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<
     let e = match event {
         iced::Event::Keyboard(e) => e,
         iced::Event::Window(window::Event::Unfocused) => return Some(Message::Unfocused),
+        iced::Event::Window(window::Event::CloseRequested) => return Some(Message::CloseRequested),
         _ => return None,
     };
     match &e {
@@ -971,11 +1061,8 @@ fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<
     }
 }
 
-const HOTKEY_BUSY: &str = if cfg!(target_os = "macos") {
-    "Сочетание ⌘Y занято другой программой"
-} else {
-    "Сочетание Win+Y занято другой программой"
-};
+/// Сколько раз пробовать открыть пропавшее звуковое устройство.
+const DEVICE_RETRIES: u8 = 5;
 
 /// Ошибка для человека. Подробности — в лог.
 fn human(e: &Error) -> &'static str {
@@ -1044,16 +1131,19 @@ fn poll(code: DeviceCode, seq: u64) -> Task<Message> {
     })
 }
 
-fn window_settings(height: f32, at: Option<[f32; 2]>) -> window::Settings {
+fn window_settings(height: f32) -> window::Settings {
     window::Settings {
         size: Size::new(WIDTH, height),
-        position: match at {
-            Some([x, y]) => window::Position::Specific(iced::Point::new(x, y)),
-            // Первый запуск: вверху по центру экрана.
-            None => window::Position::SpecificWith(|win, screen| {
-                iced::Point::new((screen.width - win.width) / 2.0, 48.0)
-            }),
-        },
+        // Вверху по центру экрана; запомненное место ставится после открытия (sys::place).
+        position: window::Position::SpecificWith(|win, screen| {
+            iced::Point::new((screen.width - win.width) / 2.0, 48.0)
+        }),
+        // Открываем скрытым: показываем, когда окно уже на своём месте.
+        visible: false,
+        // Свёрнутое окно без кнопки в панели задач не вернуть: сворачивать нельзя.
+        minimizable: false,
+        // Закрытие обрабатываем сами: сначала запоминаем, где было окно.
+        exit_on_close_request: false,
         resizable: false,
         decorations: false,
         // Windows 11 сам скругляет углы и рисует тень, прозрачность не нужна.

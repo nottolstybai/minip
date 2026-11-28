@@ -1,5 +1,6 @@
 //! Свои виджеты на canvas: иконки и спектр со шкалой трека.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, gradient};
@@ -26,80 +27,94 @@ pub struct IconPaint {
 }
 
 impl canvas::Program<Message> for IconPaint {
-    type State = ();
+    /// Иконка не меняется от кадра к кадру: геометрия кэшируется, и при перерисовке
+    /// визуализатора iced не считает иконки изменившимися (иначе он расширяет область
+    /// перерисовки на всё окно вокруг них).
+    type State = IconState;
 
     fn draw(
         &self,
-        _: &(),
+        state: &IconState,
         renderer: &Renderer,
         _: &Theme,
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        let mut f = Frame::new(renderer, bounds.size());
-        // Рисуем в квадрате 24×24 (глиф занимает 4–20) и масштабируем под размер виджета.
-        f.scale(bounds.width.min(bounds.height) / 24.0);
-        let stroke = Stroke::default()
-            .with_width(2.0)
-            .with_color(self.color)
-            .with_line_cap(LineCap::Round);
-        let tri = |f: &mut Frame, x0: f32, x1: f32| {
-            let path = Path::new(|p| {
-                p.move_to(Point::new(x0, 4.5));
-                p.line_to(Point::new(x1, 12.0));
-                p.line_to(Point::new(x0, 19.5));
-                p.close();
-            });
-            f.fill(&path, self.color);
-        };
-        let bar = |f: &mut Frame, x: f32| {
-            f.fill(
-                &Path::rounded_rectangle(Point::new(x, 4.5), Size::new(3.0, 15.0), 1.5.into()),
-                self.color,
-            );
-        };
-        match self.icon {
-            // Треугольник сдвинут вправо: так он выглядит по центру.
-            Icon::Play => tri(&mut f, 6.5, 20.0),
-            Icon::Pause => {
-                bar(&mut f, 6.5);
-                bar(&mut f, 14.5);
-            }
-            Icon::Next => {
-                tri(&mut f, 4.0, 15.0);
-                bar(&mut f, 16.0);
-            }
-            // Зеркало «вперёд»: треугольник смотрит влево.
-            Icon::Prev => {
-                tri(&mut f, 20.0, 9.0);
-                bar(&mut f, 5.0);
-            }
-            Icon::Wave => {
-                let wave = Path::new(|p| {
-                    p.move_to(Point::new(3.0, 12.0));
-                    p.bezier_curve_to(
-                        Point::new(6.0, 4.0),
-                        Point::new(9.0, 4.0),
-                        Point::new(12.0, 12.0),
-                    );
-                    p.bezier_curve_to(
-                        Point::new(15.0, 20.0),
-                        Point::new(18.0, 20.0),
-                        Point::new(21.0, 12.0),
-                    );
-                });
-                f.stroke(&wave, stroke);
-            }
-            Icon::Search => {
-                f.stroke(&Path::circle(Point::new(10.5, 10.5), 6.0), stroke);
-                f.stroke(
-                    &Path::line(Point::new(15.0, 15.0), Point::new(20.0, 20.0)),
-                    stroke,
-                );
-            }
+        if state.color.get() != Some(self.color) {
+            state.color.set(Some(self.color));
+            state.cache.clear();
         }
-        vec![f.into_geometry()]
+        let geometry = state.cache.draw(renderer, bounds.size(), |f| {
+            // Рисуем в квадрате 24×24 (глиф занимает 4–20) и масштабируем под размер виджета.
+            f.scale(bounds.width.min(bounds.height) / 24.0);
+            let stroke = Stroke::default()
+                .with_width(2.0)
+                .with_color(self.color)
+                .with_line_cap(LineCap::Round);
+            let tri = |f: &mut Frame, x0: f32, x1: f32| {
+                let path = Path::new(|p| {
+                    p.move_to(Point::new(x0, 4.5));
+                    p.line_to(Point::new(x1, 12.0));
+                    p.line_to(Point::new(x0, 19.5));
+                    p.close();
+                });
+                f.fill(&path, self.color);
+            };
+            let bar = |f: &mut Frame, x: f32| {
+                f.fill(
+                    &Path::rounded_rectangle(Point::new(x, 4.5), Size::new(3.0, 15.0), 1.5.into()),
+                    self.color,
+                );
+            };
+            match self.icon {
+                // Треугольник сдвинут вправо: так он выглядит по центру.
+                Icon::Play => tri(f, 6.5, 20.0),
+                Icon::Pause => {
+                    bar(f, 6.5);
+                    bar(f, 14.5);
+                }
+                Icon::Next => {
+                    tri(f, 4.0, 15.0);
+                    bar(f, 16.0);
+                }
+                // Зеркало «вперёд»: треугольник смотрит влево.
+                Icon::Prev => {
+                    tri(f, 20.0, 9.0);
+                    bar(f, 5.0);
+                }
+                Icon::Wave => {
+                    let wave = Path::new(|p| {
+                        p.move_to(Point::new(3.0, 12.0));
+                        p.bezier_curve_to(
+                            Point::new(6.0, 4.0),
+                            Point::new(9.0, 4.0),
+                            Point::new(12.0, 12.0),
+                        );
+                        p.bezier_curve_to(
+                            Point::new(15.0, 20.0),
+                            Point::new(18.0, 20.0),
+                            Point::new(21.0, 12.0),
+                        );
+                    });
+                    f.stroke(&wave, stroke);
+                }
+                Icon::Search => {
+                    f.stroke(&Path::circle(Point::new(10.5, 10.5), 6.0), stroke);
+                    f.stroke(
+                        &Path::line(Point::new(15.0, 15.0), Point::new(20.0, 20.0)),
+                        stroke,
+                    );
+                }
+            }
+        });
+        vec![geometry]
     }
+}
+
+#[derive(Default)]
+pub struct IconState {
+    cache: canvas::Cache,
+    color: Cell<Option<Color>>,
 }
 
 /// Спектр и под ним шкала трека. Полоски всегда в цветах обложки, сыгранную часть

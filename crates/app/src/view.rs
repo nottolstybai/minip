@@ -210,7 +210,8 @@ fn player(app: &App) -> Element<'_, Message> {
     let timeline = Canvas::new(Timeline {
         player: app.player(),
         look,
-        live: app.state == Playback::Playing,
+        // Скрытое окно не анимируем: на macOS перерисовки приходят и скрытому окну.
+        live: app.state == Playback::Playing && app.visible,
         frozen: app.state == Playback::Paused,
         position: app.position,
         duration,
@@ -219,13 +220,13 @@ fn player(app: &App) -> Element<'_, Message> {
     .width(Length::Fill)
     .height(TIMELINE);
 
-    let small = |s: &'static str, color: Color| {
+    fn small(s: &str, color: Color) -> text::Text<'_> {
         text(s)
             .size(size::SMALL)
             .color(color)
             .wrapping(text::Wrapping::None)
-    };
-    let status: Element<_> = match app.error {
+    }
+    let status: Element<_> = match app.notice() {
         Some(e) => fade(small(e, look::ERROR), look.bg),
         None if app.wave_starting => small("Запускаю волну…", look.dim).into(),
         None if app.state == Playback::Loading => small("Загружаю…", look.dim).into(),

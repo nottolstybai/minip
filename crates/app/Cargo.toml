@@ -22,7 +22,12 @@ open = "5"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 # macOS: пока оставляем и wgpu (только Metal) — проверим, как tiny-skia справляется
 # с прозрачным окном и Retina, и уберём лишнее.

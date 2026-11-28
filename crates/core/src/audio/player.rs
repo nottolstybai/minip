@@ -15,14 +15,14 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use rodio::source::UniformSourceIterator;
 use rodio::{ChannelCount, Decoder, SampleRate, Source};
 
-use super::download::Stream;
+use super::download::{Cancel, Stream};
 use super::spectrum::SampleRing;
 use crate::{Error, Result};
 
@@ -45,10 +45,17 @@ const TAP_MAX: usize = 4096;
 /// Трек, готовый к воспроизведению: поток открыт, декодер разобрал заголовок.
 pub struct Loaded {
     decoder: Decoder<Stream>,
+    cancel: Cancel,
+}
+
+/// С какого места и в каком состоянии начать трек.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Start {
+    pub at: Duration,
+    pub paused: bool,
 }
 
 /// Флаги трека: их пишут интерфейс и декодер, читает колбэк.
-#[derive(Default)]
 struct Control {
     /// Трек сменили или остановили: колбэк его выбрасывает, декодер выходит.
     stop: AtomicBool,
@@ -66,6 +73,32 @@ struct Control {
     decoded: AtomicBool,
     /// Колбэк отыграл всё до конца.
     ended: AtomicBool,
+    /// Будит декодер, если тот ждёт байтов загрузки, и останавливает её.
+    cancel: Cancel,
+}
+
+impl Control {
+    fn new(start: Start, rate: SampleRate, cancel: Cancel) -> Self {
+        // Начать не с начала — это перемотка, которую декодер сделает первым делом.
+        let at = (start.at.as_secs_f64() * f64::from(rate.get())) as u64;
+        Self {
+            stop: AtomicBool::new(false),
+            paused: AtomicBool::new(start.paused),
+            played: AtomicU64::new(0),
+            seek: AtomicU64::new(if at > 0 { at } else { NO_SEEK }),
+            seeking: AtomicBool::new(at > 0),
+            target: AtomicU64::new(at),
+            flush: AtomicBool::new(false),
+            decoded: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+            cancel,
+        }
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Release);
+        self.cancel.cancel();
+    }
 }
 
 /// Трек в руках колбэка.
@@ -76,8 +109,6 @@ struct Track {
 
 /// Общее для всех треков.
 struct Shared {
-    /// Громкость 0..1 как биты f32.
-    volume: AtomicU32,
     /// Считать ли спектр: когда окно скрыто, визуализатору семплы не нужны.
     analyze: AtomicBool,
     ring: SampleRing,
@@ -102,7 +133,6 @@ impl Player {
     /// наушники, сменили устройство по умолчанию): тогда плеер надо открыть заново.
     pub fn new(on_device_lost: impl Fn() + Send + 'static) -> Result<Self> {
         let shared = Arc::new(Shared {
-            volume: AtomicU32::new(1.0f32.to_bits()),
             analyze: AtomicBool::new(true),
             ring: SampleRing::default(),
         });
@@ -171,6 +201,7 @@ impl Player {
     /// Открыть поток и разобрать заголовок. Ждёт первых байтов: звать в фоне.
     pub fn load(url: &str) -> Result<Loaded> {
         let stream = Stream::open(url)?;
+        let cancel = stream.canceller();
         // Перемотка точная: файл качается целиком, искать кадр по нему быстро.
         let mut builder = Decoder::builder().with_seekable(true);
         if let Some(len) = stream.byte_len() {
@@ -180,22 +211,24 @@ impl Player {
             .with_data(stream)
             .build()
             .map_err(|e| Error::audio(format!("декодер: {e}")))?;
-        Ok(Loaded { decoder })
+        Ok(Loaded { decoder, cancel })
     }
 
-    /// Заменить текущий трек загруженным и играть. Не ждёт ничего.
+    /// Заменить текущий трек загруженным и играть с `start`. Не ждёт ничего.
     /// `on_end` зовётся из потока декодера, когда трек доиграл до конца (или его
     /// загрузка оборвалась); при смене или остановке трека — нет.
-    pub fn play(&self, track: Loaded, on_end: impl FnOnce() + Send + 'static) -> Result<()> {
+    pub fn play(
+        &self,
+        track: Loaded,
+        start: Start,
+        on_end: impl FnOnce() + Send + 'static,
+    ) -> Result<()> {
         self.empty_trash();
         let src = UniformSourceIterator::new(track.decoder, self.channels, self.rate);
         let samples = (self.rate.get() as f32 * BUFFER.as_secs_f32()) as usize
             * usize::from(self.channels.get());
         let (tx, rx) = rtrb::RingBuffer::new(samples);
-        let ctrl = Arc::new(Control {
-            seek: AtomicU64::new(NO_SEEK),
-            ..Control::default()
-        });
+        let ctrl = Arc::new(Control::new(start, self.rate, track.cancel));
         if self
             .tracks
             .lock()
@@ -225,7 +258,7 @@ impl Player {
     /// Остановить текущий трек (например, пока грузится следующий).
     pub fn stop(&self) {
         if let Some(c) = self.lock().take() {
-            c.stop.store(true, Release);
+            c.stop();
         }
     }
 
@@ -264,13 +297,6 @@ impl Player {
             c.seeking.store(true, Release);
             c.seek.store(frames, Release);
         }
-    }
-
-    /// Громкость 0..1.
-    pub fn set_volume(&self, v: f32) {
-        self.shared
-            .volume
-            .store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
 
     /// Считать ли спектр. Выключать, когда визуализатор не виден.
@@ -378,7 +404,11 @@ impl<S: Source> Decode<S> {
                 // Ждём перемотки назад, конца трека или смены.
                 return Step::Wait(NAP);
             }
-            self.buf.extend(self.src.by_ref().take(CHUNK));
+            // Целое число кадров: после перемотки кусок выбрасывается, и кольцо
+            // должно начаться с первого канала, иначе на 5.1 каналы съедут.
+            let channels = usize::from(self.src.channels().get());
+            self.buf
+                .extend(self.src.by_ref().take(CHUNK / channels * channels));
             if self.buf.is_empty() {
                 ctrl.decoded.store(true, Release);
                 return Step::Busy;
@@ -475,17 +505,18 @@ impl Output {
             }
             return silence(&mut self.frame);
         }
-        let volume = f32::from_bits(self.shared.volume.load(Relaxed));
         let mut mono = 0.0;
         for s in &mut self.frame[..channels] {
-            let v = t.rx.pop().unwrap_or(0.0);
-            mono += v;
-            *s = v * volume;
+            *s = t.rx.pop().unwrap_or(0.0);
+            mono += *s;
         }
         ctrl.played.fetch_add(1, Relaxed);
-        // Спектр берёт звук до громкости: полоски не зависят от ползунка.
-        if self.shared.analyze.load(Relaxed) && self.batch.len() < TAP_MAX {
-            self.batch.push(mono / channels as f32);
+        if self.shared.analyze.load(Relaxed) {
+            // Пока интерфейс держит кольцо визуализатора, копим (не больше TAP_MAX) и
+            // пробуем отдать на каждом кадре: спектр оживает, как только кольцо свободно.
+            if self.batch.len() < TAP_MAX {
+                self.batch.push(mono / channels as f32);
+            }
             if self.batch.len() >= TAP_BATCH && self.shared.ring.push(&self.batch, self.rate.get())
             {
                 self.batch.clear();
@@ -529,7 +560,6 @@ mod tests {
     use rodio::buffer::SamplesBuffer;
     use std::num::NonZero;
 
-    const CH: ChannelCount = NonZero::new(2).unwrap();
     const RATE: SampleRate = NonZero::new(1000).unwrap();
 
     /// Плеер без устройства: декодер и выход крутятся по очереди в одном потоке,
@@ -543,18 +573,22 @@ mod tests {
     impl Rig {
         /// Трек из `frames` стереокадров со значениями 1, 2, 3… (ноль — это тишина).
         fn new(frames: usize) -> Self {
-            let samples: Vec<f32> = (1..=frames * 2).map(|i| i as f32).collect();
-            let src = UniformSourceIterator::new(SamplesBuffer::new(CH, RATE, samples), CH, RATE);
-            let (tx, rx) = rtrb::RingBuffer::new(64);
-            let ctrl = Arc::new(Control {
-                seek: AtomicU64::new(NO_SEEK),
-                ..Control::default()
-            });
+            Self::with(2, frames, 64, false)
+        }
+
+        /// Трек на `channels` каналов и `frames` кадров, кольцо на `ring` семплов.
+        fn with(channels: u16, frames: usize, ring: usize, analyze: bool) -> Self {
+            let ch = NonZero::new(channels).unwrap();
+            let samples: Vec<f32> = (1..=frames * usize::from(channels))
+                .map(|i| i as f32)
+                .collect();
+            let src = UniformSourceIterator::new(SamplesBuffer::new(ch, RATE, samples), ch, RATE);
+            let (tx, rx) = rtrb::RingBuffer::new(ring);
+            let ctrl = Arc::new(Control::new(Start::default(), RATE, Cancel::default()));
             let (mut tracks_tx, tracks_rx) = rtrb::RingBuffer::new(4);
             let (trash_tx, _trash_rx) = rtrb::RingBuffer::new(8);
             let shared = Arc::new(Shared {
-                volume: AtomicU32::new(1.0f32.to_bits()),
-                analyze: AtomicBool::new(false),
+                analyze: AtomicBool::new(analyze),
                 ring: SampleRing::default(),
             });
             assert!(
@@ -567,7 +601,7 @@ mod tests {
             );
             Self {
                 decode: Decode::new(src, tx, ctrl.clone(), RATE),
-                out: Output::new(tracks_rx, trash_tx, shared, CH, RATE),
+                out: Output::new(tracks_rx, trash_tx, shared, ch, RATE),
                 ctrl,
             }
         }
@@ -642,5 +676,43 @@ mod tests {
         assert_eq!(rig.play(4), [0.0; 4]);
         assert_eq!(rig.decode(), Step::Exit(false));
         assert!(!rig.ctrl.ended.load(Acquire));
+    }
+
+    #[test]
+    fn seek_keeps_channels_in_place_on_6_channels() {
+        // Больше CHUNK семплов: перемотка выбрасывает недоигранный кусок.
+        let mut rig = Rig::with(6, 2000, 64, false);
+        rig.decode();
+        rig.play(12);
+        rig.ctrl.seek.store(100, Release);
+        rig.decode();
+        rig.play(6);
+        rig.decode();
+        // Кадр 100 — семплы 601…606, начиная с первого канала.
+        assert_eq!(
+            rig.play(6),
+            (601..=606).map(|i| i as f32).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn spectrum_comes_back_after_the_ring_was_busy() {
+        let mut rig = Rig::with(2, 40_000, 4096, true);
+        let shared = rig.out.shared.clone();
+        {
+            // Интерфейс долго держит кольцо визуализатора.
+            let _busy = shared.ring.hold();
+            for _ in 0..10 {
+                rig.decode();
+                rig.play(4096);
+            }
+        }
+        assert_eq!(shared.ring.written(), 0);
+        rig.decode();
+        rig.play(2);
+        assert!(
+            shared.ring.written() > 0,
+            "спектр должен ожить, как только кольцо свободно"
+        );
     }
 }

@@ -4,7 +4,7 @@
 //! их звуковой карте. [`Spectrum`] раз в кадр берёт последние семплы, делает FFT
 //! и раскладывает частоты по полоскам в логарифмическом масштабе.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, TryLockError};
 use std::time::{Duration, Instant};
 
 use realfft::num_complex::Complex;
@@ -51,6 +51,18 @@ impl Default for SampleRing {
 }
 
 impl SampleRing {
+    /// Подержать кольцо занятым, как будто интерфейс читает его.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        self.0.lock().unwrap()
+    }
+
+    /// Сколько семплов записано всего.
+    #[cfg(test)]
+    pub(crate) fn written(&self) -> u64 {
+        self.0.lock().unwrap().written
+    }
+
     /// Дописать семплы. Звуковой поток никогда не ждёт интерфейс: если кольцо занято,
     /// возвращает false, и кусок надо попробовать отдать в следующий раз.
     pub(crate) fn push(&self, samples: &[f32], sample_rate: u32) -> bool {
@@ -127,8 +139,13 @@ impl Spectrum {
 
         // FFT только когда пришли новые семплы: звук приходит пачками по 10–40 мс,
         // а кадров бывает больше.
-        let fresh = {
-            let r = ring.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let fresh = 'read: {
+            // Не ждём звуковой поток: если он сейчас пишет, на этом кадре берём старое.
+            let r = match ring.0.try_lock() {
+                Ok(r) => r,
+                Err(TryLockError::Poisoned(p)) => p.into_inner(),
+                Err(TryLockError::WouldBlock) => break 'read Some(None),
+            };
             if r.updated
                 .is_none_or(|t| now.saturating_duration_since(t) > STALE)
             {

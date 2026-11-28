@@ -9,7 +9,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::Result;
 
@@ -19,10 +19,14 @@ struct State {
     have: u64,
     done: bool,
     error: Option<String>,
+    /// Трек больше не нужен: читатель не ждёт, загрузка останавливается.
+    cancelled: bool,
 }
 
 struct Shared {
     file: File,
+    #[cfg(test)]
+    path: std::path::PathBuf,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -30,6 +34,20 @@ struct Shared {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Отмена загрузки со стороны плеера: будит декодер, если тот ждёт байтов (например,
+/// после перемотки за скачанное), и останавливает загрузку. Не держит поток живым.
+#[derive(Clone, Default)]
+pub struct Cancel(Weak<Shared>);
+
+impl Cancel {
+    pub fn cancel(&self) {
+        if let Some(shared) = self.0.upgrade() {
+            shared.lock().cancelled = true;
+            shared.cv.notify_all();
+        }
     }
 }
 
@@ -56,8 +74,11 @@ impl Stream {
 
     /// Качать из `body` в фоновом потоке.
     fn spawn(mut body: impl Read + Send + 'static, len: Option<u64>) -> Result<Self> {
+        let (file, _path) = temp_file()?;
         let shared = Arc::new(Shared {
-            file: temp_file()?,
+            file,
+            #[cfg(test)]
+            path: _path,
             state: Mutex::default(),
             cv: Condvar::new(),
         });
@@ -67,8 +88,8 @@ impl Stream {
             .spawn(move || {
                 let mut chunk = vec![0u8; 64 * 1024];
                 loop {
-                    // Читателя больше нет: трек сменили, качать незачем.
-                    if Arc::strong_count(&bg) == 1 {
+                    // Читателя больше нет или трек отменили: качать незачем.
+                    if Arc::strong_count(&bg) == 1 || bg.lock().cancelled {
                         return;
                     }
                     let have = bg.lock().have;
@@ -104,6 +125,10 @@ impl Stream {
     pub fn byte_len(&self) -> Option<u64> {
         self.len
     }
+
+    pub fn canceller(&self) -> Cancel {
+        Cancel(Arc::downgrade(&self.shared))
+    }
 }
 
 impl Read for Stream {
@@ -111,12 +136,15 @@ impl Read for Stream {
         let have = {
             let mut st = self.shared.lock();
             // Ждём, пока байты по нашей позиции докачаются (или загрузка кончится).
-            while st.have <= self.pos && !st.done {
+            while st.have <= self.pos && !st.done && !st.cancelled {
                 st = self
                     .shared
                     .cv
                     .wait(st)
                     .unwrap_or_else(PoisonError::into_inner);
+            }
+            if st.cancelled {
+                return Err(io::Error::other("трек отменён"));
             }
             if self.pos >= st.have {
                 return match &st.error {
@@ -154,7 +182,7 @@ impl Seek for Stream {
 }
 
 /// Временный файл, который исчезнет сам, когда его закроют (или упадёт процесс).
-fn temp_file() -> io::Result<File> {
+fn temp_file() -> io::Result<(File, std::path::PathBuf)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "{}-{}-{}.part",
@@ -169,12 +197,15 @@ fn temp_file() -> io::Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_FLAG_DELETE_ON_CLOSE: система удалит файл, когда закроется последний дескриптор.
         opts.custom_flags(0x0400_0000);
+        // FILE_ATTRIBUTE_TEMPORARY: держать в памяти и не сбрасывать на диск без нужды —
+        // иначе каждый трек пишется на диск перед тем, как его удалить.
+        opts.attributes(0x100);
     }
     let file = opts.open(&path)?;
     // На Unix открытый файл можно удалить сразу: место освободится после закрытия.
     #[cfg(unix)]
     std::fs::remove_file(&path)?;
-    Ok(file)
+    Ok((file, path))
 }
 
 #[cfg(unix)]
@@ -257,5 +288,38 @@ mod tests {
         let err = s.read_to_end(&mut buf).unwrap_err();
         assert_eq!(buf, b"abc");
         assert!(err.to_string().contains("сброс соединения"), "{err}");
+    }
+
+    #[test]
+    fn cancel_wakes_a_waiting_reader() {
+        let (_tx, rx) = mpsc::channel::<io::Result<Vec<u8>>>();
+        let mut s = Stream::spawn(Body(rx), None).unwrap();
+        let cancel = s.canceller();
+        let reader = std::thread::spawn(move || s.read(&mut [0u8; 4]));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cancel.cancel();
+        assert!(
+            reader.join().unwrap().is_err(),
+            "читатель не должен ждать вечно"
+        );
+    }
+
+    #[test]
+    fn temp_file_is_gone_when_the_track_is() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(b"abc".to_vec())).unwrap();
+        drop(tx);
+        let mut s = Stream::spawn(Body(rx), None).unwrap();
+        let path = s.shared.path.clone();
+        s.read_to_end(&mut Vec::new()).unwrap();
+        drop(s);
+        // Поток загрузки отпускает файл, когда видит, что читателя нет.
+        for _ in 0..100 {
+            if !path.exists() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("временный файл остался: {}", path.display());
     }
 }

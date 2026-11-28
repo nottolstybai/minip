@@ -94,8 +94,9 @@ pub fn clear_token() {
 pub struct Settings {
     /// Сочетание «показать / скрыть»; None — по умолчанию ([`crate::hotkey::DEFAULT`]).
     pub hotkey: Option<String>,
-    /// Где окно было в последний раз (левый верхний угол, логические пиксели).
-    pub window: Option<[f32; 2]>,
+    /// Где окно было в последний раз: левый верхний угол. На Windows — физические
+    /// пиксели экрана, на macOS — точки.
+    pub window: Option<[i32; 2]>,
 }
 
 impl Settings {
