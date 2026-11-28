@@ -1,13 +1,23 @@
-# yminip
+<p align="center"><img src="docs/icon.png" width="88" alt=""></p>
 
-A tiny Yandex Music player for Windows and macOS. It lives in the tray, pops up over everything on <kbd>Win</kbd>+<kbd>Y</kbd> (<kbd>⌘</kbd><kbd>Y</kbd>), plays search results and My Wave, and draws a visualizer in the cover's colors. About 9 MB of RAM, no CPU while hidden.
+<h1 align="center">yminip</h1>
 
-## Build
+<p align="center">A tiny Yandex Music player that lives in the tray and pops up over everything.</p>
 
-```sh
-cargo wbuild --release -p yminip   # Windows .exe from WSL (needs mingw-w64)
-scripts/install-windows.sh         # build, install, add shortcuts
-cargo build --release -p yminip    # macOS (not tested yet)
-```
+<p align="center"><img src="docs/screenshot.png" width="440" alt="yminip playing a track: cover, title, a spectrum in the cover's colors, controls"></p>
+
+## Use
+
+| | |
+|---|---|
+| Show / hide | <kbd>Win</kbd>+<kbd>Y</kbd> (<kbd>⌘</kbd><kbd>Y</kbd> on macOS) or the tray icon |
+| Search | start typing, <kbd>↑</kbd> <kbd>↓</kbd> to pick, <kbd>Enter</kbd> to play |
+| Play / pause | <kbd>Space</kbd> or the media keys |
+| Seek | click the line under the spectrum |
+| Settings | <kbd>Ctrl</kbd>+<kbd>,</kbd> (<kbd>⌘</kbd><kbd>,</kbd>): hotkeys, account |
+
+## Install
+
+Download `yminip.exe` from [Releases](../../releases), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p yminip`.
 
 Unofficial client. Needs a Yandex account; full tracks need Plus.

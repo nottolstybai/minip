@@ -41,8 +41,11 @@ impl canvas::Program<Message> for IconPaint {
         bounds: Rectangle,
         _: mouse::Cursor,
     ) -> Vec<Geometry> {
-        if state.color.get() != Some(self.color) {
-            state.color.set(Some(self.color));
+        // Кэш — по иконке и цвету: кнопка «играть/пауза» — один виджет, который меняет
+        // рисунок, а не цвет.
+        let key = Some((self.icon, self.color));
+        if state.key.get() != key {
+            state.key.set(key);
             state.cache.clear();
         }
         let geometry = state.cache.draw(renderer, bounds.size(), |f| {
@@ -122,7 +125,7 @@ impl canvas::Program<Message> for IconPaint {
 #[derive(Default)]
 pub struct IconState {
     cache: canvas::Cache,
-    color: Cell<Option<Color>>,
+    key: Cell<Option<(Icon, Color)>>,
 }
 
 /// Спектр и под ним шкала трека. Полоски всегда в цветах обложки, сыгранную часть
@@ -255,6 +258,10 @@ impl canvas::Program<Message> for Timeline<'_> {
     ) -> Vec<Geometry> {
         let mut f = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
+        // Сначала вся полоса — фоном. tiny-skia перерисовывает только изменившиеся
+        // области и не всегда захватывает сглаженный край полосок: без заливки над ними
+        // остаются пиксели от прошлых кадров.
+        f.fill_rectangle(Point::ORIGIN, bounds.size(), self.look.bg);
         let bars_h = h - LINE_HOVER - LINE_GAP;
         // Шаг полосок — целое число пикселей, а вся гребёнка по центру: края чёткие.
         let n = BARS as f32;
@@ -264,7 +271,10 @@ impl canvas::Program<Message> for Timeline<'_> {
         let radius = (bar_w / 2.0).min(2.0);
         let bar = |p: &mut canvas::path::Builder, i: usize, height: f32| {
             let top_left = Point::new(x0 + i as f32 * pitch, bars_h - height);
-            p.rounded_rectangle(top_left, Size::new(bar_w, height), radius.into());
+            // Радиус не больше половины высоты: у низкой полоски дуги скруглений иначе
+            // наезжают друг на друга, и путь выбрасывает точку над полоской.
+            let r = radius.min(height / 2.0);
+            p.rounded_rectangle(top_left, Size::new(bar_w, height), r.into());
         };
 
         // Гребёнка покоя, а поверх — живые полоски. Каждый слой — один путь и одна заливка.
