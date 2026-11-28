@@ -81,7 +81,19 @@ jobs:
       - run: |
           cp dist/minip-Windows/minip.exe minip.exe
           chmod +x dist/minip-macOS/minip
-          tar -czf minip-macos.tar.gz -C dist/minip-macOS minip
+          tar -czf minip-macos-arm64.tar.gz -C dist/minip-macOS minip
+      # Описание релиза — из сообщения тега (git tag -a); у тега без сообщения —
+      # список изменений от GitHub.
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" minip.exe minip-macos.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes
+        run: |
+          ref=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME")
+          notes=()
+          if [ "$(jq -r .object.type <<<"$ref")" = tag ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r .object.sha <<<"$ref")" --jq .message > notes.md
+            notes=(--notes-file notes.md)
+          else
+            notes=(--generate-notes)
+          fi
+          gh release create "$GITHUB_REF_NAME" minip.exe minip-macos-arm64.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --title "minip ${GITHUB_REF_NAME#v}" "${notes[@]}"

@@ -19,6 +19,6 @@
 
 ## Install
 
-Download `minip.exe` from [Releases](../../releases), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p minip`.
+Download `minip.exe` from the [latest release](../../releases/latest), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p minip`.
 
 Unofficial client. Needs a Yandex account; full tracks need Plus.

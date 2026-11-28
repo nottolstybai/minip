@@ -11,3 +11,8 @@ wrun = "run --target x86_64-pc-windows-gnu"
 wtest = "test --target x86_64-pc-windows-gnu"
 wcheck = "check --target x86_64-pc-windows-gnu"
 wclippy = "clippy --target x86_64-pc-windows-gnu"
+
+# Сборка на Windows через MSVC (CI): C-рантайм — внутрь exe, чтобы он запускался
+# и там, где Visual C++ Redistributable не установлен.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
