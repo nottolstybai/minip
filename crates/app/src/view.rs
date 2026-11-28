@@ -15,7 +15,7 @@ use iced::{
 use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID};
 use crate::look::{self, Look, MEDIUM, size};
 use crate::widgets::{Icon, IconPaint, Timeline};
-use yminip_core::hotkey::{self, Action};
+use minip_core::hotkey::{self, Action};
 
 // Размеры. Высота окна считается из них же: иначе нижний ряд сплющивается,
 // если окно хоть на пиксель ниже содержимого.

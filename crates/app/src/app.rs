@@ -7,16 +7,16 @@ use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt as _, StreamExt as _};
 use iced::widget::{image, operation, scrollable};
 use iced::{Size, Subscription, Task, event, keyboard, window};
-use yminip_core::api::{Api, WaveBatch};
-use yminip_core::audio::{Loaded, Player, Start};
-use yminip_core::auth::{self, DeviceCode, Poll};
-use yminip_core::config::Settings;
-use yminip_core::cover::Cover;
-use yminip_core::hotkey::{self, Action, Hotkeys};
-use yminip_core::media::{MediaControls, MediaEvent};
-use yminip_core::model::{Account, Track};
-use yminip_core::tray::{Tray, TrayAction};
-use yminip_core::{Error, ErrorKind, Result, config};
+use minip_core::api::{Api, WaveBatch};
+use minip_core::audio::{Loaded, Player, Start};
+use minip_core::auth::{self, DeviceCode, Poll};
+use minip_core::config::Settings;
+use minip_core::cover::Cover;
+use minip_core::hotkey::{self, Action, Hotkeys};
+use minip_core::media::{MediaControls, MediaEvent};
+use minip_core::model::{Account, Track};
+use minip_core::tray::{Tray, TrayAction};
+use minip_core::{Error, ErrorKind, Result, config};
 
 use crate::bg::{self, Slot};
 use crate::look::Look;
@@ -395,7 +395,7 @@ impl App {
                     Err(e) => log(&e),
                 }
                 let again = tx.clone();
-                yminip_core::single::on_show(move || {
+                minip_core::single::on_show(move || {
                     let _ = again.unbounded_send(Message::AnotherLaunch);
                 });
                 self.events = Some(tx);
@@ -778,7 +778,7 @@ impl App {
                 Task::batch([self.resize(), self.fetch_account()])
             }
             Poll::Failed(e) => {
-                eprintln!("yminip: вход: {e}");
+                eprintln!("minip: вход: {e}");
                 self.login.failed = true;
                 Task::none()
             }
@@ -1331,7 +1331,7 @@ impl App {
         );
         let cover = match track.cover_url(200) {
             Some(url) => Task::perform(
-                bg::run(move || yminip_core::cover::load(&url).map(Arc::new)),
+                bg::run(move || minip_core::cover::load(&url).map(Arc::new)),
                 move |r| Message::Cover(seq, r),
             ),
             None => {
@@ -1486,7 +1486,7 @@ fn human(e: &Error) -> &'static str {
 }
 
 fn log(e: &Error) {
-    eprintln!("yminip: {e}");
+    eprintln!("minip: {e}");
 }
 
 /// Сообщения `Frame` с частотой `fps`, пока подписка жива.
@@ -1557,7 +1557,7 @@ fn window_settings(height: f32) -> window::Settings {
         resizable: false,
         decorations: false,
         // Видна в Alt+Tab. Та же, что в трее и у .exe.
-        icon: window::icon::from_rgba(yminip_core::brand::icon(64), 64, 64).ok(),
+        icon: window::icon::from_rgba(minip_core::brand::icon(64), 64, 64).ok(),
         // Windows 11 сам скругляет углы и рисует тень, прозрачность не нужна.
         // Прозрачное окно там даёт светлую кайму по краю: полупрозрачные пиксели
         // смешиваются с рабочим столом не так, как ждёт система.

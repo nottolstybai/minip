@@ -8,7 +8,7 @@ edition = "2024"
 rust-version = "1.90"
 
 [workspace.dependencies]
-yminip-core = { path = "crates/core" }
+minip-core = { path = "crates/core" }
 
 [profile.release]
 opt-level = 3

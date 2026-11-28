@@ -1,6 +1,6 @@
 [package]
-name = "yminip-core"
-description = "Ядро yminip: вход, API Яндекс Музыки, плеер, спектр. Без зависимостей от GUI."
+name = "minip-core"
+description = "Ядро minip: вход, API Яндекс Музыки, плеер, спектр. Без зависимостей от GUI."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

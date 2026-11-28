@@ -10,12 +10,38 @@ use serde::{Deserialize, Serialize};
 use crate::Result;
 use crate::hotkey::Action;
 
-/// Папка настроек: `%APPDATA%\yminip\config` на Windows,
-/// `~/Library/Application Support/yminip` на macOS, `~/.config/yminip` на Linux.
+/// Папка настроек: `%APPDATA%\minip\config` на Windows,
+/// `~/Library/Application Support/minip` на macOS, `~/.config/minip` на Linux.
 pub fn dir() -> PathBuf {
     directories::ProjectDirs::from("", "", crate::APP_NAME)
         .map(|d| d.config_dir().to_path_buf())
         .unwrap_or_else(|| PathBuf::from(".").join(crate::APP_NAME))
+}
+
+/// Раньше программа называлась yminip: перенести её папку настроек (вход, id
+/// устройства, настройки) под новое имя один раз, чтобы не входить заново.
+pub fn migrate_old_name() {
+    let new = dir();
+    if new.exists() {
+        return;
+    }
+    let Some(old) =
+        directories::ProjectDirs::from("", "", "yminip").map(|d| d.config_dir().to_path_buf())
+    else {
+        return;
+    };
+    if !old.exists() {
+        return;
+    }
+    if let Some(parent) = new.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if std::fs::rename(&old, &new).is_ok()
+        && let Some(old_parent) = old.parent()
+    {
+        // На Windows от старого имени остаётся пустая папка %APPDATA%\yminip.
+        let _ = std::fs::remove_dir(old_parent);
+    }
 }
 
 /// Постоянный id устройства (32 hex-символа). Яндекс показывает устройство в списке

@@ -1,8 +1,8 @@
 //! Записать crates/app/assets/icon.ico из `brand::icon`: все размеры, которые
 //! Windows берёт для Проводника, ярлыков, «Пуска» и панели задач.
 //!
-//! cargo run -p yminip-core --example make-icon   (на Linux/macOS)
-//! cargo wrun -p yminip-core --example make-icon  (из WSL)
+//! cargo run -p minip-core --example make-icon   (на Linux/macOS)
+//! cargo wrun -p minip-core --example make-icon  (из WSL)
 
 use image::ExtendedColorType;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
@@ -11,7 +11,7 @@ fn main() {
     let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 128, 256]
         .into_iter()
         .map(|s| {
-            IcoFrame::as_png(&yminip_core::brand::icon(s), s, s, ExtendedColorType::Rgba8)
+            IcoFrame::as_png(&minip_core::brand::icon(s), s, s, ExtendedColorType::Rgba8)
                 .expect("png")
         })
         .collect();

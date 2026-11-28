@@ -1,12 +1,12 @@
 [package]
-name = "yminip"
+name = "minip"
 description = "Компактный плеер Яндекс Музыки поверх всех окон"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-yminip-core.workspace = true
+minip-core.workspace = true
 # Обложки приходят из ядра уже в RGBA, поэтому кодеки картинок iced не нужны.
 # Рисует tiny-skia, на процессоре. Для окна 440×158 это дешевле видеокарты: замер на
 # Windows при 60 кадрах — 3,9% ядра и 17 МБ памяти против 6% и 180 МБ у wgpu (DX12),

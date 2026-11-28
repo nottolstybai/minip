@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, gradient};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse, window};
-use yminip_core::audio::{Player, Spectrum};
+use minip_core::audio::{Player, Spectrum};
 
 use crate::app::{BARS, Message};
 use crate::look::Look;

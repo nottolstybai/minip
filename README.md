@@ -1,10 +1,10 @@
 <p align="center"><img src="docs/icon.png" width="88" alt=""></p>
 
-<h1 align="center">yminip</h1>
+<h1 align="center">minip</h1>
 
 <p align="center">A tiny Yandex Music player that lives in the tray and pops up over everything.</p>
 
-<p align="center"><img src="docs/screenshot.png" width="440" alt="yminip playing a track: cover, title, a spectrum in the cover's colors, controls"></p>
+<p align="center"><img src="docs/screenshot.png" width="440" alt="minip playing a track: cover, title, a spectrum in the cover's colors, controls"></p>
 
 ## Use
 
@@ -18,6 +18,6 @@
 
 ## Install
 
-Download `yminip.exe` from [Releases](../../releases), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p yminip`.
+Download `minip.exe` from [Releases](../../releases), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p minip`.
 
 Unofficial client. Needs a Yandex account; full tracks need Plus.

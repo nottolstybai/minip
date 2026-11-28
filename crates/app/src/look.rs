@@ -1,8 +1,8 @@
 //! Внешний вид: шрифт, размеры текста и цвета. Цвета берутся из обложки текущего трека.
 
 use iced::{Color, Font, font};
-use yminip_core::color::mix_hsl;
-use yminip_core::cover::Palette;
+use minip_core::color::mix_hsl;
+use minip_core::cover::Palette;
 
 /// Onest: гротеск, нарисованный в первую очередь под кириллицу.
 pub const FONT: Font = Font::with_name("Onest");

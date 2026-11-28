@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use iced::futures::channel::oneshot;
 use iced::futures::executor::ThreadPool;
-use yminip_core::{Error, Result};
+use minip_core::{Error, Result};
 
 /// Выполнить блокирующую работу ядра в отдельном потоке и дождаться результата.
 pub fn run<T: Send + 'static>(

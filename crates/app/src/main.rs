@@ -14,11 +14,12 @@ mod widgets;
 use wgpu as _;
 
 fn main() -> iced::Result {
+    minip_core::config::migrate_old_name();
     // Плеер уже работает — он покажет окно, а эта копия не нужна.
-    match yminip_core::single::claim() {
-        Ok(yminip_core::single::Claim::AlreadyRunning) => return Ok(()),
-        Ok(yminip_core::single::Claim::First) => {}
-        Err(e) => eprintln!("yminip: {e}"),
+    match minip_core::single::claim() {
+        Ok(minip_core::single::Claim::AlreadyRunning) => return Ok(()),
+        Ok(minip_core::single::Claim::First) => {}
+        Err(e) => eprintln!("minip: {e}"),
     }
     // iced по умолчанию просит самую мощную видеокарту. Мини-плееру хватает встроенной:
     // на ноутбуке дискретная не просыпается ради полосок (на Windows замер дал минус
@@ -29,7 +30,7 @@ fn main() -> iced::Result {
         unsafe { std::env::set_var("WGPU_POWER_PREF", "low") };
     }
     iced::daemon(app::App::boot, app::App::update, app::App::view)
-        .title(|_: &app::App, _| yminip_core::APP_NAME.to_string())
+        .title(|_: &app::App, _| minip_core::APP_NAME.to_string())
         .theme(|_: &app::App, _| iced::Theme::Dark)
         // На macOS окно прозрачное, видна только панель со скруглёнными углами.
         .style(|app, _| iced::theme::Style {

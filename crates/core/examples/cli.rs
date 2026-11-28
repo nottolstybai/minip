@@ -1,20 +1,20 @@
 //! Консольная проверка ядра без интерфейса.
 //!
-//! cargo run -p yminip-core --example cli -- login
-//! cargo run -p yminip-core --example cli -- me
-//! cargo run -p yminip-core --example cli -- search кино группа крови
-//! cargo run -p yminip-core --example cli -- url <track_id>
-//! cargo run -p yminip-core --example cli -- wave
-//! cargo wrun -p yminip-core --example cli -- play [--for 10] [--quiet] кино группа крови
+//! cargo run -p minip-core --example cli -- login
+//! cargo run -p minip-core --example cli -- me
+//! cargo run -p minip-core --example cli -- search кино группа крови
+//! cargo run -p minip-core --example cli -- url <track_id>
+//! cargo run -p minip-core --example cli -- wave
+//! cargo wrun -p minip-core --example cli -- play [--for 10] [--quiet] кино группа крови
 //!   --quiet: только звук, без спектра и вывода — эталон расхода ресурсов на сам звук.
 
 use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use yminip_core::api::Api;
-use yminip_core::auth::{self, Poll};
-use yminip_core::{Result, config};
+use minip_core::api::Api;
+use minip_core::auth::{self, Poll};
+use minip_core::{Result, config};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 
 fn api() -> Result<Api> {
     let t = config::load_token()
-        .ok_or_else(|| yminip_core::Error::auth("нет входа: сначала `login`"))?;
+        .ok_or_else(|| minip_core::Error::auth("нет входа: сначала `login`"))?;
     Ok(Api::new(t.access))
 }
 
@@ -104,14 +104,14 @@ fn login() -> Result<()> {
             Poll::SlowDown => code.interval += std::time::Duration::from_secs(5),
             Poll::Pending if started.elapsed() < code.expires_in => continue,
             Poll::Pending => {
-                return Err(yminip_core::Error::auth("код истёк, запусти login ещё раз"));
+                return Err(minip_core::Error::auth("код истёк, запусти login ещё раз"));
             }
             Poll::Done(token) => {
                 config::save_token(&token)?;
                 println!("вошёл, токен сохранён в {}", config::dir().display());
                 return Ok(());
             }
-            Poll::Failed(e) => return Err(yminip_core::Error::auth(e)),
+            Poll::Failed(e) => return Err(minip_core::Error::auth(e)),
         }
     }
 }
@@ -137,7 +137,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
         .search(&query)?
         .into_iter()
         .find(|t| t.available)
-        .ok_or_else(|| yminip_core::Error::other("ничего не нашлось"))?;
+        .ok_or_else(|| minip_core::Error::other("ничего не нашлось"))?;
     let stream = api.stream(&track.id)?;
     println!(
         "▶ {} — {} ({} {} кбит/с)",
@@ -147,12 +147,12 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
         stream.bitrate_kbps
     );
 
-    let player = yminip_core::audio::Player::new(|| eprintln!("звук: устройство пропало"))?;
+    let player = minip_core::audio::Player::new(|| eprintln!("звук: устройство пропало"))?;
     let t0 = Instant::now();
-    let loaded = yminip_core::audio::Player::load(&stream.url)?;
+    let loaded = minip_core::audio::Player::load(&stream.url)?;
     println!("загрузка до старта: {} мс", t0.elapsed().as_millis());
     let (end_tx, end_rx) = std::sync::mpsc::channel();
-    player.play(loaded, yminip_core::audio::Start::default(), move || {
+    player.play(loaded, minip_core::audio::Start::default(), move || {
         let _ = end_tx.send(());
     })?;
     if quiet {
@@ -165,7 +165,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     }
 
     let ring = player.samples();
-    let mut spectrum = yminip_core::audio::Spectrum::new(48);
+    let mut spectrum = minip_core::audio::Spectrum::new(48);
     let tty = std::io::stdout().is_terminal();
     let started = Instant::now();
     let mut last_print = Instant::now();

@@ -17,8 +17,8 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: ${{ matrix.os }}
+  lint:
+    name: lint (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -32,14 +32,39 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test -p yminip-core
-      - run: cargo build --release -p yminip
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  build:
+    name: build (${{ matrix.os }})
+    needs: [lint, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p minip
       - uses: actions/upload-artifact@v4
         with:
-          name: yminip-${{ runner.os }}
+          name: minip-${{ runner.os }}
           path: |
-            target/release/yminip.exe
-            target/release/yminip
+            target/release/minip.exe
+            target/release/minip
           if-no-files-found: error
 
   # Тег v* — релиз с готовыми сборками.
@@ -54,9 +79,9 @@ jobs:
         with:
           path: dist
       - run: |
-          cp dist/yminip-Windows/yminip.exe yminip.exe
-          chmod +x dist/yminip-macOS/yminip
-          tar -czf yminip-macos.tar.gz -C dist/yminip-macOS yminip
+          cp dist/minip-Windows/minip.exe minip.exe
+          chmod +x dist/minip-macOS/minip
+          tar -czf minip-macos.tar.gz -C dist/minip-macOS minip
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" yminip.exe yminip-macos.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" minip.exe minip-macos.tar.gz --repo "$GITHUB_REPOSITORY" --generate-notes
