@@ -25,6 +25,8 @@ static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 /// Пункты текущего меню.
 static ITEMS: Mutex<Vec<(MenuId, TrayAction)>> = Mutex::new(Vec::new());
 static INSTALL: Once = Once::new();
+/// Сторона значка в пикселях. В строке меню macOS он 18 точек — 36 пикселей на Retina.
+const ICON: u32 = if cfg!(target_os = "macos") { 36 } else { 32 };
 
 fn send(a: TrayAction) {
     if let Some(f) = &*HANDLER.lock().unwrap_or_else(PoisonError::into_inner) {
@@ -82,7 +84,7 @@ impl Tray {
             (settings.id().clone(), TrayAction::Settings),
             (quit.id().clone(), TrayAction::Quit),
         ];
-        let icon = Icon::from_rgba(crate::brand::icon(32), 32, 32)
+        let icon = Icon::from_rgba(crate::brand::icon(ICON), ICON, ICON)
             .map_err(|e| Error::other(format!("трей: {e}")))?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))

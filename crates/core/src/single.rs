@@ -33,7 +33,36 @@ fn show() {
 
 /// Занять место первой копии. Звать в самом начале, до окна.
 pub fn claim() -> Result<Claim> {
+    #[cfg(target_os = "macos")]
+    reopen::watch();
     platform::claim()
+}
+
+/// Из .app вторую копию macOS не запускает: повторный запуск (Finder, Spotlight,
+/// Launchpad) делает активной первую. Без значка в Dock плеер становится активным
+/// ещё только сам, показывая окно, или от клика по нему (тогда окно уже на экране и
+/// «показать» ничего не делает) — поэтому «стал активным» тоже значит «покажи окно».
+#[cfg(target_os = "macos")]
+mod reopen {
+    use std::ptr::NonNull;
+
+    use block2::RcBlock;
+    use objc2_app_kit::NSApplicationDidBecomeActiveNotification;
+    use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
+
+    pub fn watch() {
+        let block = RcBlock::new(|_: NonNull<NSNotification>| super::show());
+        // SAFETY: имя — константа AppKit, очередь — главная. Центр копирует блок и сам
+        // держит подписку до конца процесса, возвращённый объект можно не хранить.
+        let _ = unsafe {
+            NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidBecomeActiveNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
+    }
 }
 
 #[cfg(windows)]

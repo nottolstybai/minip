@@ -59,12 +59,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p minip
+      # На macOS — пакет minip.app: голый бинарь Finder открыл бы в Терминале. ditto
+      # сохраняет в zip права и подпись пакета.
+      - if: runner.os == 'macOS'
+        run: |
+          scripts/macos-app.sh
+          ditto -c -k --keepParent target/release/minip.app target/release/minip-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
           name: minip-${{ runner.os }}
           path: |
             target/release/minip.exe
-            target/release/minip
+            target/release/minip-macos-arm64.zip
           if-no-files-found: error
 
   # Тег v* — релиз с готовыми сборками.
@@ -80,8 +86,7 @@ jobs:
           path: dist
       - run: |
           cp dist/minip-Windows/minip.exe minip.exe
-          chmod +x dist/minip-macOS/minip
-          tar -czf minip-macos-arm64.tar.gz -C dist/minip-macOS minip
+          cp dist/minip-macOS/minip-macos-arm64.zip minip-macos-arm64.zip
       # Описание релиза — из сообщения тега (git tag -a); у тега без сообщения —
       # список изменений от GitHub.
       - env:
@@ -95,5 +100,5 @@ jobs:
           else
             notes=(--generate-notes)
           fi
-          gh release create "$GITHUB_REF_NAME" minip.exe minip-macos-arm64.tar.gz \
+          gh release create "$GITHUB_REF_NAME" minip.exe minip-macos-arm64.zip \
             --repo "$GITHUB_REPOSITORY" --title "minip ${GITHUB_REF_NAME#v}" "${notes[@]}"

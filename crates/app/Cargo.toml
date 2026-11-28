@@ -19,12 +19,13 @@ iced = { version = "0.14", default-features = false, features = [
     "image-without-codecs",
 ] }
 open = "5"
+# Окно системы для донастройки (sys.rs).
+raw-window-handle = "0.6"
 
 [build-dependencies]
 embed-resource = "3"
 
 [target.'cfg(windows)'.dependencies]
-raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
@@ -32,8 +33,25 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# macOS: пока оставляем и wgpu (только Metal) — проверим, как tiny-skia справляется
-# с прозрачным окном и Retina, и уберём лишнее.
+# macOS: рисует tiny-skia, как на Windows. wgpu (только Metal) пока собирается
+# для сравнения — включается ICED_BACKEND=wgpu. Когда замеры подтвердят, его можно
+# убрать вместе с этими двумя строками.
 [target.'cfg(target_os = "macos")'.dependencies]
 iced = { version = "0.14", default-features = false, features = ["wgpu-bare"] }
 wgpu = { version = "27", default-features = false, features = ["metal"] }
+# Донастройка окна (sys.rs). Всё это уже приходит с winit, softbuffer и трея.
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-quartz-core",
+    "NSApplication",
+    "NSResponder",
+    "NSRunningApplication",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+] }

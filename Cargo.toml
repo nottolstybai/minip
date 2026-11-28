@@ -15,3 +15,11 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = true
+
+# softbuffer 0.4.8 с двумя исправлениями macOS-бэкенда: прошлый кадр сохраняется
+# (без этого iced перерисовывает всё окно на каждом кадре) и картинка помечена как
+# sRGB (без этого система перекодирует каждый кадр в цвета дисплея на процессоре).
+# В softbuffer это чинят в PR #329, но уже на API 0.5, а iced 0.14 сидит на 0.4.
+# Когда iced перейдёт на версию с исправлением, форк можно убрать.
+[patch.crates-io]
+softbuffer = { git = "https://github.com/nottolstybai/softbuffer", branch = "macos-fixes-0.4" }

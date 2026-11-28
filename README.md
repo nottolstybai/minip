@@ -21,4 +21,6 @@
 
 Download `minip.exe` from the [latest release](../../releases/latest), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build it yourself: `cargo build --release -p minip`.
 
+On a Mac (Apple Silicon) download `minip-macos-arm64.zip`, unzip it and move `minip.app` to Applications. The app is not notarized, so the first launch needs System Settings → Privacy & Security → Open Anyway. To build and install it yourself: `scripts/macos-app.sh --install`.
+
 Unofficial client. Needs a Yandex account; full tracks need Plus.

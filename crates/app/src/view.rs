@@ -8,8 +8,8 @@ use iced::widget::{
     text_input,
 };
 use iced::{
-    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Pixels, Radians,
-    alignment, border, gradient,
+    Alignment, Background, Color, Element, Gradient, Length, Padding, Pixels, Radians, alignment,
+    border, gradient,
 };
 
 use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID};
@@ -80,9 +80,11 @@ pub fn root(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(look.bg.into()),
-            // Там, где углы и тень окна рисует система (Windows 11), своих скруглений нет.
-            border: Border::default().rounded(crate::sys::RADIUS),
+            // Фона у панели нет: это цвет окна (main.rs), им iced заливает каждую
+            // перерисовываемую область. Своя заливка во всё окно на каждом кадре
+            // визуализатора растеризовалась бы целиком, через маску обрезки, — треть
+            // процессора открытого окна. Углы скругляет система (Windows 11) или слой
+            // окна (macOS, см. sys::style_window).
             text_color: Some(look.text),
             ..Default::default()
         });

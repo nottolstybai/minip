@@ -1713,6 +1713,9 @@ dependencies = [
  "embed-resource",
  "iced",
  "minip-core",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "open",
  "raw-window-handle",
  "wgpu",
@@ -2009,6 +2012,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
 ]
 
 [[package]]
@@ -2921,8 +2925,7 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
+source = "git+https://github.com/nottolstybai/softbuffer?branch=macos-fixes-0.4#5223c2040b9a192593eb3c3b252a24a41891a179"
 dependencies = [
  "bytemuck",
  "js-sys",

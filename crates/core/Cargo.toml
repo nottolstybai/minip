@@ -62,6 +62,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
     "NSDictionary",
     "NSError",
     "NSGeometry",
+    "NSNotification",
     "NSObject",
     "NSOperation",
     "NSString",
@@ -73,6 +74,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
 objc2-app-kit = { version = "0.3", default-features = false, features = [
     "std",
     "objc2-core-foundation",
+    # single.rs: повторный запуск .app — это «программа стала активной».
+    "NSApplication",
     "NSImage",
 ] }
 objc2-media-player = { version = "0.3", default-features = false, features = [
