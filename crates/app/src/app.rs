@@ -1088,7 +1088,7 @@ impl App {
             // Запомнить, куда окно перетащили: в следующий раз оно появится там же.
             crate::sys::position(id).map(Message::Moved),
             collapse,
-            window::set_mode(id, window::Mode::Hidden),
+            window::set_mode(id, window::Mode::Hidden).chain(crate::sys::release_focus(id)),
         ])
     }
 
@@ -1110,8 +1110,9 @@ impl App {
             Task::none()
         };
         Task::batch([
-            window::set_mode(id, window::Mode::Windowed),
-            window::gain_focus(id),
+            crate::sys::take_focus(id)
+                .chain(window::set_mode(id, window::Mode::Windowed))
+                .chain(window::gain_focus(id)),
             code,
         ])
     }

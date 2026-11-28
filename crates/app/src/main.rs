@@ -21,9 +21,16 @@ fn main() -> iced::Result {
         Ok(minip_core::single::Claim::First) => {}
         Err(e) => eprintln!("minip: {e}"),
     }
-    // iced по умолчанию просит самую мощную видеокарту. Мини-плееру хватает встроенной:
-    // на ноутбуке дискретная не просыпается ради полосок (на Windows замер дал минус
-    // четверть процессорного времени на кадр). WGPU_POWER_PREF=high вернёт как было.
+    // Рисует tiny-skia, как на Windows: wgpu на Metal держит память видеодрайвера,
+    // которой окну 440×158 не нужно. ICED_BACKEND=wgpu вернёт Metal для сравнения.
+    #[cfg(target_os = "macos")]
+    if std::env::var_os("ICED_BACKEND").is_none() {
+        // SAFETY: в начале main, других потоков ещё нет.
+        unsafe { std::env::set_var("ICED_BACKEND", "tiny-skia") };
+    }
+    // Если всё же wgpu: iced по умолчанию просит самую мощную видеокарту. Мини-плееру
+    // хватает встроенной: на ноутбуке дискретная не просыпается ради полосок.
+    // WGPU_POWER_PREF=high вернёт как было.
     #[cfg(target_os = "macos")]
     if std::env::var_os("WGPU_POWER_PREF").is_none() {
         // SAFETY: в начале main, других потоков ещё нет.
@@ -32,13 +39,9 @@ fn main() -> iced::Result {
     iced::daemon(app::App::boot, app::App::update, app::App::view)
         .title(|_: &app::App, _| minip_core::APP_NAME.to_string())
         .theme(|_: &app::App, _| iced::Theme::Dark)
-        // На macOS окно прозрачное, видна только панель со скруглёнными углами.
+        // Панель занимает всё окно; на macOS окно прозрачное, и углы срезает его слой.
         .style(|app, _| iced::theme::Style {
-            background_color: if cfg!(windows) {
-                app.look().bg
-            } else {
-                iced::Color::TRANSPARENT
-            },
+            background_color: app.look().bg,
             text_color: app.look().text,
         })
         .subscription(app::App::subscription)
