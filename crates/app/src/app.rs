@@ -13,6 +13,7 @@ use yminip_core::auth::{self, DeviceCode, Poll};
 use yminip_core::config::Settings;
 use yminip_core::cover::Cover;
 use yminip_core::hotkey::{self, Action, Hotkeys};
+use yminip_core::media::{MediaControls, MediaEvent};
 use yminip_core::model::{Account, Track};
 use yminip_core::tray::{Tray, TrayAction};
 use yminip_core::{Error, ErrorKind, Result, config};
@@ -77,6 +78,11 @@ pub struct App {
     /// Какое сочетание сейчас записывается в настройках.
     pub(crate) recording: Option<Action>,
     tray: Option<Tray>,
+    /// Системные медиакнопки и «Сейчас играет». Создаются, когда есть и окно
+    /// (на Windows они к нему привязаны), и канал событий.
+    media: Option<MediaControls>,
+    /// Дескриптор окна, когда он известен: внешний None — ещё не спрашивали.
+    window_handle: Option<Option<usize>>,
     pub(crate) account: Option<Account>,
     events: Option<mpsc::UnboundedSender<Message>>,
     pub(crate) look: Look,
@@ -156,6 +162,8 @@ pub enum Message {
     /// Нажата глобальная горячая клавиша.
     Hotkey(Action),
     Tray(TrayAction),
+    Media(MediaEvent),
+    WindowHandle(Option<usize>),
     ToggleSettings,
     /// Записать сочетание для действия: следующее нажатие.
     Record(Action),
@@ -212,6 +220,8 @@ impl App {
             hotkey_errors,
             recording: None,
             tray: None,
+            media: None,
+            window_handle: None,
             account: None,
             events: None,
             look: Look::default(),
@@ -317,7 +327,31 @@ impl App {
                     .chain(place)
                     .chain(window::set_mode(id, window::Mode::Windowed))
                     .chain(window::gain_focus(id))
+                    .chain(crate::sys::handle(id).map(Message::WindowHandle))
             }
+            Message::WindowHandle(h) => {
+                self.window_handle = Some(h);
+                self.open_media();
+                Task::none()
+            }
+            // Медиаклавиши, кнопки наушников, панель системы. Windows шлёт «играть» или
+            // «пауза» по тому, что мы показали в панели, macOS — «переключить».
+            Message::Media(e) => match e {
+                MediaEvent::Toggle => self.update(Message::Toggle),
+                MediaEvent::Play if matches!(self.state, Playback::Paused | Playback::Idle) => {
+                    self.update(Message::Toggle)
+                }
+                MediaEvent::Pause if self.state == Playback::Playing => {
+                    self.update(Message::Toggle)
+                }
+                MediaEvent::Play | MediaEvent::Pause => Task::none(),
+                MediaEvent::Next => self.update(Message::Next),
+                MediaEvent::Previous => self.update(Message::Prev),
+                MediaEvent::SeekTo(d) => {
+                    self.seek(d);
+                    Task::none()
+                }
+            },
             // Закрыть окно (Alt+F4) — спрятать его в трей. Без трея — выйти: иначе
             // музыку не остановить ничем, кроме диспетчера задач.
             Message::CloseRequested if self.tray.is_some() => self.hide(),
@@ -348,6 +382,7 @@ impl App {
                 }
                 self.events = Some(tx);
                 self.open_player();
+                self.open_media();
                 Task::none()
             }
             Message::Frame => {
@@ -615,6 +650,7 @@ impl App {
                     } else {
                         Playback::Playing
                     };
+                    self.tell_media();
                     Task::none()
                 }
                 // Очередь кончилась — сыграть последний трек снова; ничего нет — волна.
@@ -737,6 +773,7 @@ impl App {
                 };
                 self.position = start.at;
                 self.error = None;
+                self.tell_media();
                 self.device_retries = DEVICE_RETRIES;
                 Task::none()
             }
@@ -1015,6 +1052,32 @@ impl App {
         )
     }
 
+    /// Создать системные медиакнопки, когда есть и окно, и канал событий. Один раз.
+    fn open_media(&mut self) {
+        let (None, Some(handle), Some(tx)) = (&self.media, self.window_handle, &self.events) else {
+            return;
+        };
+        let tx = tx.clone();
+        let on_event = move |e| {
+            let _ = tx.unbounded_send(Message::Media(e));
+        };
+        match MediaControls::new(handle.map(|h| h as *mut std::ffi::c_void), on_event) {
+            Ok(m) => self.media = Some(m),
+            Err(e) => log(&e),
+        }
+    }
+
+    /// Сказать системе, играет ли трек и с какого места: она сама двигает шкалу
+    /// в своей панели, поэтому звать только когда что-то меняется.
+    fn tell_media(&mut self) {
+        let playing = self.state == Playback::Playing;
+        if let Some(m) = &mut self.media
+            && let Err(e) = m.set_playback(playing, Some(self.position))
+        {
+            log(&e);
+        }
+    }
+
     /// Открыть звуковое устройство. Сообщение о его потере придёт с текущим номером.
     fn open_player(&mut self) {
         self.player_seq += 1;
@@ -1055,6 +1118,11 @@ impl App {
         self.error = None;
         self.recording = None;
         self.panel = Panel::None;
+        if let Some(m) = &mut self.media
+            && let Err(e) = m.clear()
+        {
+            log(&e);
+        }
         if let Some(p) = &self.player {
             p.stop();
         }
@@ -1132,6 +1200,7 @@ impl App {
         {
             p.seek(to);
             self.position = to;
+            self.tell_media();
         }
     }
 
@@ -1153,6 +1222,18 @@ impl App {
         self.state = Playback::Loading;
         self.position = Duration::ZERO;
         self.resume = None;
+        if let Some(m) = &mut self.media {
+            let duration = Duration::from_millis(track.duration_ms);
+            let cover = track.cover_url(200);
+            if let Err(e) = m.set_track(
+                &track.title,
+                &track.artists_line(),
+                cover.as_deref(),
+                duration,
+            ) {
+                log(&e);
+            }
+        }
         let id = track.id.clone();
         let load = Task::perform(
             bg::run(move || Player::load(&api.stream(&id)?.url)),
@@ -1180,6 +1261,9 @@ impl App {
                     p.stop();
                 }
                 self.state = Playback::Idle;
+                // Последний трек остаётся в панели системы, на паузе: между пакетами
+                // волны панель не мигает.
+                self.tell_media();
                 self.wave_refill()
             }
         }

@@ -15,6 +15,12 @@ pub fn position(id: window::Id) -> Task<Option<[i32; 2]>> {
     platform::position(id)
 }
 
+/// Дескриптор окна для системных медиакнопок (нужен только на Windows). Число, а не
+/// указатель: указатель нельзя передать в задаче между потоками.
+pub fn handle(id: window::Id) -> Task<Option<usize>> {
+    platform::handle(id)
+}
+
 /// Поставить окно на запомненное место, если оно ещё на каком-нибудь мониторе.
 pub fn place<T: Send + 'static>(id: window::Id, at: [i32; 2]) -> Task<T> {
     platform::place(id, at)
@@ -69,6 +75,10 @@ mod platform {
         }
     }
 
+    pub fn handle(id: window::Id) -> Task<Option<usize>> {
+        window::run(id, |w| hwnd(w).map(|h| h as usize))
+    }
+
     pub fn position(id: window::Id) -> Task<Option<[i32; 2]>> {
         window::run(id, |w| {
             let h = hwnd(w)?;
@@ -117,6 +127,10 @@ mod platform {
     use iced::{Point, Task, window};
 
     pub fn style(_: &dyn window::Window) {}
+
+    pub fn handle(_: window::Id) -> Task<Option<usize>> {
+        Task::done(None)
+    }
 
     pub fn position(id: window::Id) -> Task<Option<[i32; 2]>> {
         window::position(id).map(|p| p.map(|p| [p.x as i32, p.y as i32]))
