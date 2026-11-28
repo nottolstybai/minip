@@ -20,6 +20,9 @@ iced = { version = "0.14", default-features = false, features = [
 ] }
 open = "5"
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [

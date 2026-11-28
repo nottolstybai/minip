@@ -1387,6 +1387,8 @@ fn window_settings(height: f32) -> window::Settings {
         exit_on_close_request: false,
         resizable: false,
         decorations: false,
+        // Видна в Alt+Tab. Та же, что в трее и у .exe.
+        icon: window::icon::from_rgba(yminip_core::brand::icon(64), 64, 64).ok(),
         // Windows 11 сам скругляет углы и рисует тень, прозрачность не нужна.
         // Прозрачное окно там даёт светлую кайму по краю: полупрозрачные пиксели
         // смешиваются с рабочим столом не так, как ждёт система.
