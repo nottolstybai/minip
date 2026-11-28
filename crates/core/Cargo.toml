@@ -21,11 +21,14 @@ rtrb = "0.4"
 realfft = { version = "3.5", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 global-hotkey = "0.10"
-tray-icon = { version = "0.27", default-features = false }
 
 [dev-dependencies]
 # Только для примера make-icon: записать icon.ico.
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+
+# Трей: только Windows и macOS (на Linux tray-icon без фич не собирается).
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
 
 # Системные медиакнопки и «Сейчас играет» (media.rs). Крейт windows уже приходит со
 # звуком (cpal) той же версии: добавляются только его модули, новых зависимостей нет.

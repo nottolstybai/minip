@@ -12,7 +12,7 @@ use iced::{
     alignment, border, gradient,
 };
 
-use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID, slot};
+use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID};
 use crate::look::{self, Look, MEDIUM, size};
 use crate::widgets::{Icon, IconPaint, Timeline};
 use yminip_core::hotkey::{self, Action};
@@ -341,7 +341,6 @@ fn search(app: &App) -> Element<'_, Message> {
     column![input, Space::new().height(LIST_GAP), list].into()
 }
 
-/// Строка результата. Наведение мышью выбирает её, как стрелки: подсветка одна.
 /// Настройки: сочетания клавиш и аккаунт.
 fn settings(app: &App) -> Element<'_, Message> {
     let look = &app.look;
@@ -381,7 +380,7 @@ fn hotkey_row(app: &App, a: Action) -> Element<'_, Message> {
     };
     let chip = button(text(label).size(size::BODY).font(MEDIUM).color(color))
         .padding([5, 11])
-        .on_press(Message::Record(a))
+        .on_press_maybe(app.hotkeys_available().then_some(Message::Record(a)))
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
             let accent = look.accent();
@@ -403,12 +402,17 @@ fn hotkey_row(app: &App, a: Action) -> Element<'_, Message> {
     let line = row![text(a.label()).size(size::BODY).width(Length::Fill), chip]
         .align_y(Alignment::Center)
         .height(HOTKEY_ROW);
-    match &app.hotkey_errors[slot(a)] {
+    let error = match &app.record_error {
+        Some((at, e)) if *at == a => Some(e),
+        _ => app.hotkey_errors[a.index()].as_ref(),
+    };
+    match error {
         Some(e) => column![line, text(e.as_str()).size(size::SMALL).color(look::ERROR)].into(),
         None => line.into(),
     }
 }
 
+/// Строка результата. Наведение мышью выбирает её, как стрелки: подсветка одна.
 fn result_row<'a>(
     look: &'a Look,
     row: &'a Row,

@@ -21,6 +21,7 @@ pub mod hotkey;
 mod http;
 pub mod media;
 pub mod model;
+#[cfg(any(windows, target_os = "macos"))]
 pub mod tray;
 
 pub use error::{Error, ErrorKind, Result};

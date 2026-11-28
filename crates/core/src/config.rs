@@ -115,6 +115,16 @@ impl Settings {
         }
     }
 
+    /// Какое другое действие уже занимает это сочетание.
+    pub fn conflict(&self, action: Action, spec: &str) -> Option<Action> {
+        Action::ALL.into_iter().find(|&other| {
+            other != action
+                && self
+                    .hotkey(other)
+                    .is_some_and(|s| crate::hotkey::same(s, spec))
+        })
+    }
+
     pub fn set_hotkey(&mut self, action: Action, spec: Option<String>) {
         *match action {
             Action::ToggleWindow => &mut self.hotkey,
@@ -125,19 +135,62 @@ impl Settings {
     }
 }
 
-/// Прочитать настройки; если файла нет или он испорчен — настройки по умолчанию.
-pub fn load_settings() -> Settings {
-    std::fs::read_to_string(dir().join("settings.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+/// Прочитать настройки. Ok(None) — файла нет; Err — файл испорчен (например, опечатка
+/// при ручной правке): такой файл нельзя молча затирать настройками по умолчанию.
+pub fn read_settings() -> Result<Option<Settings>> {
+    match std::fs::read_to_string(dir().join("settings.json")) {
+        Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
+/// Настройки для запуска: при любой беде с файлом — по умолчанию.
+pub fn load_settings() -> Settings {
+    read_settings().ok().flatten().unwrap_or_default()
+}
+
+/// Поменять в файле одно поле, не трогая остальные: файл могли поправить руками,
+/// пока плеер работал. Если файл испорчен — пишем `current` (с которыми плеер работает)
+/// с этим изменением.
+pub fn update_settings(current: &Settings, change: impl Fn(&mut Settings)) -> Result<()> {
+    let mut s = read_settings()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| current.clone());
+    change(&mut s);
+    save_settings(&s)
+}
+
+/// Записать через временный файл: оборванная запись не оставит полфайла.
 pub fn save_settings(s: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir())?;
-    std::fs::write(
-        dir().join("settings.json"),
-        serde_json::to_string_pretty(s)?,
-    )?;
+    let tmp = dir().join("settings.json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(s)?)?;
+    std::fs::rename(&tmp, dir().join("settings.json"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_combo_taken_by_another_action_is_a_conflict() {
+        let s = Settings {
+            hotkey_next: Some("control+alt+KeyN".into()),
+            ..Settings::default()
+        };
+        assert_eq!(
+            s.conflict(Action::PlayPause, "alt+control+KeyN"),
+            Some(Action::Next)
+        );
+        // Своё же сочетание конфликтом не считается.
+        assert_eq!(s.conflict(Action::Next, "control+alt+KeyN"), None);
+        // «Показать / скрыть» занимает сочетание по умолчанию, даже если в файле пусто.
+        assert_eq!(
+            s.conflict(Action::PlayPause, crate::hotkey::DEFAULT),
+            Some(Action::ToggleWindow)
+        );
+    }
 }
