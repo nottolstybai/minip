@@ -35,13 +35,17 @@ pub(crate) enum Read {
 
 impl Default for SampleRing {
     fn default() -> Self {
-        Self(Mutex::new(Ring {
+        let ring = Mutex::new(Ring {
             data: vec![0.0; Self::LEN],
             write: 0,
             written: 0,
             sample_rate: 44_100,
             updated: None,
-        }))
+        });
+        // На macOS мьютекс выделяет память при первом захвате. Захватываем здесь,
+        // а не в звуковом колбэке, где память трогать нельзя.
+        drop(ring.lock());
+        Self(ring)
     }
 }
 
