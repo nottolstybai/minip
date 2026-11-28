@@ -1,0 +1,48 @@
+//! Клавиши карточки: раскладка из брифа.
+//!
+//! Привязки ставятся один раз при запуске: каждая новая привязка заставляет gpui
+//! перерисовать все окна целиком.
+
+use gpui_kit::{App, KeyBinding, actions};
+
+actions!(
+    card,
+    [
+        PlayPause,
+        NextTrack,
+        PrevTrack,
+        VolumeUp,
+        VolumeDown,
+        SeekForward,
+        SeekBack,
+        ToggleShuffle,
+        TogglePin,
+        Back,
+        Nothing,
+    ]
+);
+
+/// Контекст карточки: его ставит строка ввода, фокус всегда в ней.
+pub const CARD: &str = "Card";
+/// Поле ввода внутри карточки. Клавиши, которые поле берёт себе (Esc, Tab, пробел,
+/// Alt+Shift+стрелки), перекрываются привязкой на этой глубине: в gpui выигрывает
+/// более глубокий контекст, а при равной глубине — привязка, добавленная позже.
+const INPUT: &str = "Card > Input";
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-p", TogglePin, Some(CARD)),
+        KeyBinding::new("ctrl-s", ToggleShuffle, Some(CARD)),
+        KeyBinding::new("alt-right", NextTrack, Some(CARD)),
+        KeyBinding::new("alt-left", PrevTrack, Some(CARD)),
+        KeyBinding::new("alt-up", VolumeUp, Some(CARD)),
+        KeyBinding::new("alt-down", VolumeDown, Some(CARD)),
+        KeyBinding::new("alt-shift-right", SeekForward, Some(INPUT)),
+        KeyBinding::new("alt-shift-left", SeekBack, Some(INPUT)),
+        KeyBinding::new("space", PlayPause, Some(INPUT)),
+        KeyBinding::new("escape", Back, Some(INPUT)),
+        // Эффект пока один: Tab ничего не делает, но и отступ в строку не ставит.
+        KeyBinding::new("tab", Nothing, Some(INPUT)),
+        KeyBinding::new("shift-tab", Nothing, Some(INPUT)),
+    ]);
+}

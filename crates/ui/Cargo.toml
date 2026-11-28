@@ -1,0 +1,24 @@
+[package]
+name = "minip-ui"
+description = "Карточка minip на gpui: новый интерфейс поверх контроллера ядра"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Пока этот интерфейс не догнал плеер на iced (crates/app), программа называется
+# minip-ui, а имя minip и сборка в CI остаются за старым.
+
+[dependencies]
+minip-core.workspace = true
+gpui-kit = "=0.11.0"
+futures = "0.3"
+raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+] }

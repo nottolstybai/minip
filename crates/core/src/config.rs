@@ -136,6 +136,8 @@ pub struct Settings {
     pub volume: Option<f32>,
     /// Перемешивать «Мне нравится», плейлисты и результаты поиска.
     pub shuffle: Option<bool>,
+    /// Окно закреплено: не прячется, когда уходишь в другое.
+    pub pinned: Option<bool>,
 }
 
 impl Settings {
@@ -185,6 +187,10 @@ impl Settings {
 
     pub fn shuffle(&self) -> bool {
         self.shuffle.unwrap_or(false)
+    }
+
+    pub fn pinned(&self) -> bool {
+        self.pinned.unwrap_or(false)
     }
 }
 
@@ -252,6 +258,7 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{ "effect": "bars" }"#).unwrap();
         assert_eq!(s.volume(), 1.0);
         assert!(!s.shuffle());
+        assert!(!s.pinned());
         let s: Settings = serde_json::from_str(r#"{ "volume": 7.0, "shuffle": true }"#).unwrap();
         assert_eq!(s.volume(), 1.0, "громче полной не бывает");
         assert!(s.shuffle());
