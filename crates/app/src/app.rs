@@ -120,8 +120,6 @@ pub struct Login {
     since: Option<Instant>,
     /// Код получить не вышло.
     pub failed: bool,
-    /// Страница входа открыта: ждём подтверждения.
-    pub opened: bool,
     /// Сюда попали, потому что прошлый вход перестал действовать.
     pub expired: bool,
     /// Номер запроса кода: ответы на прошлые запросы отбрасываются.
@@ -273,7 +271,7 @@ impl App {
         let no_plus = self.account.as_ref().is_some_and(|a| !a.has_plus);
         self.error
             .or(self.hotkey_problem.as_deref())
-            .or(no_plus.then_some("Без Плюса играют только отрывки треков"))
+            .or(no_plus.then_some("Без Плюса — только отрывки"))
     }
 
     /// Сочетание действия из настроек.
@@ -431,7 +429,6 @@ impl App {
             Message::OpenLogin => {
                 if let Some(code) = &self.login.code {
                     let _ = open::that_detached(&code.verification_url);
-                    self.login.opened = true;
                 }
                 Task::none()
             }
@@ -746,7 +743,7 @@ impl App {
             Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
             Err(e) => {
                 log(&e);
-                self.error = Some("Трек не загрузился, включаю следующий");
+                self.error = Some("Трек не загрузился");
                 self.advance()
             }
         }
@@ -1309,8 +1306,8 @@ const DEVICE_RETRIES: u8 = 5;
 fn human(e: &Error) -> &'static str {
     match e.kind {
         ErrorKind::Network => "Нет связи с Яндекс Музыкой",
-        ErrorKind::Server => "Яндекс Музыка не ответила. Попробуй ещё раз",
-        ErrorKind::Audio => "Не получается включить звук. Проверь устройство вывода",
+        ErrorKind::Server => "Яндекс Музыка не ответила",
+        ErrorKind::Audio => "Нет звука: проверь устройство вывода",
         ErrorKind::Auth => "Вход истёк, войди заново",
         ErrorKind::Other => "Что-то пошло не так",
     }

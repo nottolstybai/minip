@@ -100,51 +100,38 @@ fn login(app: &App) -> Element<'_, Message> {
         );
     }
     let body: Element<_> = match (&app.login.code, app.login.failed) {
-        (_, true) => column![
-            text("Не получилось получить код. Проверь интернет")
-                .size(size::BODY)
-                .color(look.dim),
+        (_, true) => row![
+            text("Нет связи").size(size::BODY).color(look::ERROR),
+            Space::new().width(Length::Fill),
             pill(
                 look,
                 None,
-                "Попробовать ещё раз",
+                "Повторить",
                 Some(Message::NewCode),
                 Pill::Strong
             ),
         ]
-        .spacing(10)
+        .align_y(Alignment::Center)
         .into(),
-        (Some(code), false) => {
-            let hint = if app.login.opened {
-                "Жду подтверждения на странице…"
-            } else {
-                "Код уже скопирован. Вставь его на странице и подтверди вход."
-            };
-            column![
-                row![
-                    text(code.user_code.as_str())
-                        .font(MEDIUM)
-                        .size(size::CODE)
-                        .color(look.accent()),
-                    Space::new().width(Length::Fill),
-                    pill(
-                        look,
-                        None,
-                        "Открыть ya.ru/device",
-                        Some(Message::OpenLogin),
-                        Pill::Strong
-                    ),
-                ]
-                .align_y(Alignment::Center),
-                text(hint).size(size::BODY).color(look.dim),
+        (Some(code), false) => column![
+            row![
+                text(code.user_code.as_str())
+                    .font(MEDIUM)
+                    .size(size::CODE)
+                    .color(look.accent()),
+                Space::new().width(Length::Fill),
+                pill(
+                    look,
+                    None,
+                    "Открыть ya.ru/device",
+                    Some(Message::OpenLogin),
+                    Pill::Strong
+                ),
             ]
-            .spacing(6)
-            .into()
-        }
-        (None, false) => text("Получаю код для входа…")
-            .size(size::BODY)
-            .color(look.dim)
-            .into(),
+            .align_y(Alignment::Center),
+        ]
+        .into(),
+        (None, false) => Space::new().into(),
     };
     col.push(body).into()
 }
@@ -171,10 +158,7 @@ fn player(app: &App) -> Element<'_, Message> {
     };
     let (title, artist) = match track {
         Some(t) => (t.title.as_str(), t.artists_short(2)),
-        None => (
-            "Ничего не играет",
-            "Начни печатать, чтобы найти трек".to_string(),
-        ),
+        None => ("", String::new()),
     };
     let info = column![
         fade(
@@ -239,9 +223,7 @@ fn player(app: &App) -> Element<'_, Message> {
     }
     let status: Element<_> = match app.notice() {
         Some(e) => fade(small(e, look::ERROR), look.bg),
-        None if app.wave_starting => small("Запускаю волну…", look.dim).into(),
-        None if app.state == Playback::Loading => small("Загружаю…", look.dim).into(),
-        None if track.is_some() => row![
+        None if track.is_some() && app.state != Playback::Loading => row![
             // Цифры у Onest разной ширины: прошедшее время в поле постоянной ширины,
             // иначе «/ 3:55» дёргается каждую секунду.
             container(text(clock(app.position)).size(size::SMALL).color(look.dim))
@@ -254,9 +236,10 @@ fn player(app: &App) -> Element<'_, Message> {
         .into(),
         None => Space::new().into(),
     };
-    let wave = match (track.is_some(), app.wave.is_some()) {
-        (false, _) => Pill::Strong,
-        (true, true) => Pill::Active,
+    // Волна запускается — кнопка сразу показывает это, без подписей.
+    let wave = match (track.is_some(), app.wave.is_some() || app.wave_starting) {
+        (_, true) => Pill::Active,
+        (false, false) => Pill::Strong,
         (true, false) => Pill::Ghost,
     };
     let bottom = row![
@@ -299,7 +282,7 @@ fn player(app: &App) -> Element<'_, Message> {
 
 fn search(app: &App) -> Element<'_, Message> {
     let look = &app.look;
-    let input = text_input("Трек или исполнитель", &app.query)
+    let input = text_input("Поиск", &app.query)
         .id(SEARCH_ID)
         .on_input(Message::Query)
         .on_submit(Message::Submit)
@@ -318,19 +301,9 @@ fn search(app: &App) -> Element<'_, Message> {
             },
         });
 
-    let hint = |s: String| -> Element<'_, Message> {
-        container(text(s).size(size::BODY).color(look.dim))
-            .padding([10, 12])
-            .height(LIST_H)
-            .into()
-    };
     let list: Element<_> = if app.results.is_empty() {
-        let q = app.query.trim();
-        hint(match (app.searching, q.is_empty()) {
-            (true, _) => "Ищу…".into(),
-            (false, false) => format!("Ничего не нашлось по запросу «{q}»"),
-            (false, true) => "Стрелки — выбрать, Enter — включить, Esc — свернуть".into(),
-        })
+        // Пусто — значит пусто: без подсказок, разберёшься по ходу.
+        Space::new().height(LIST_H).into()
     } else {
         let current = app.current().map(|t| t.id.as_str());
         let rows = app.rows.iter().enumerate().map(|(i, row)| {
@@ -373,25 +346,12 @@ fn search(app: &App) -> Element<'_, Message> {
 fn settings(app: &App) -> Element<'_, Message> {
     let look = &app.look;
     let hotkeys = column(Action::ALL.into_iter().map(|a| hotkey_row(app, a)));
-    let hint = if app.recording.is_some() {
-        "Нажми сочетание. Esc — отмена, Backspace — убрать"
-    } else {
-        "Нажми на сочетание, чтобы поменять его"
-    };
     let account: Element<_> = match &app.account {
         Some(a) => row![
-            column![
-                text(a.name.as_str()).font(MEDIUM).size(size::BODY),
-                text(if a.has_plus {
-                    "Плюс подключён"
-                } else {
-                    "Без Плюса: только отрывки треков"
-                })
-                .size(size::SMALL)
-                .color(look.dim),
-            ]
-            .spacing(2)
-            .width(Length::Fill),
+            text(a.name.as_str())
+                .font(MEDIUM)
+                .size(size::BODY)
+                .width(Length::Fill),
             pill(look, None, "Выйти", Some(Message::Logout), Pill::Ghost),
         ]
         .align_y(Alignment::Center)
@@ -402,18 +362,10 @@ fn settings(app: &App) -> Element<'_, Message> {
         ]
         .into(),
     };
-    container(
-        column![
-            hotkeys,
-            text(hint).size(size::SMALL).color(look.dim),
-            Space::new().height(Length::Fill),
-            account,
-        ]
-        .spacing(8),
-    )
-    .padding([0, 2])
-    .height(DRAWER)
-    .into()
+    container(column![hotkeys, Space::new().height(Length::Fill), account].spacing(8))
+        .padding([0, 2])
+        .height(DRAWER)
+        .into()
 }
 
 /// Действие и его сочетание. Клик по сочетанию — записать новое.
@@ -422,9 +374,10 @@ fn hotkey_row(app: &App, a: Action) -> Element<'_, Message> {
     let recording = app.recording == Some(a);
     let spec = app.hotkey(a);
     let (label, color) = match (recording, spec) {
-        (true, _) => ("Нажми сочетание…".to_string(), look.text),
+        // Идёт запись: поле подсвечено акцентом, внутри многоточие.
+        (true, _) => ("…".to_string(), look.text),
         (false, Some(s)) => (hotkey::display(s), look.text),
-        (false, None) => ("Не задано".to_string(), look.dim),
+        (false, None) => ("—".to_string(), look.dim),
     };
     let chip = button(text(label).size(size::BODY).font(MEDIUM).color(color))
         .padding([5, 11])
