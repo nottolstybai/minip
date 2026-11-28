@@ -1,0 +1,89 @@
+//! Где лежат файлы приложения и постоянный id устройства.
+
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use serde::{Deserialize, Serialize};
+
+use crate::Result;
+
+/// Папка настроек: `%APPDATA%\yminip\config` на Windows,
+/// `~/Library/Application Support/yminip` на macOS, `~/.config/yminip` на Linux.
+pub fn dir() -> PathBuf {
+    directories::ProjectDirs::from("", "", crate::APP_NAME)
+        .map(|d| d.config_dir().to_path_buf())
+        .unwrap_or_else(|| PathBuf::from(".").join(crate::APP_NAME))
+}
+
+/// Постоянный id устройства (32 hex-символа). Яндекс показывает устройство в списке
+/// входов аккаунта, поэтому id не должен меняться ни между запусками, ни внутри одного
+/// (даже если папка настроек недоступна для записи).
+pub fn device_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(load_or_create_device_id)
+}
+
+fn load_or_create_device_id() -> String {
+    let path = dir().join("device");
+    if let Ok(id) = std::fs::read_to_string(&path) {
+        let id = id.trim();
+        if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
+            return id.to_string();
+        }
+    }
+    // RandomState берёт случайные ключи у системы: этого хватает для id устройства.
+    let mut id = String::with_capacity(32);
+    for _ in 0..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+        );
+        id.push_str(&format!("{:016x}", h.finish()));
+    }
+    let _ = std::fs::create_dir_all(dir());
+    let _ = std::fs::write(&path, &id);
+    id
+}
+
+/// Сохранённый вход.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct SavedToken {
+    pub access: String,
+    pub refresh: Option<String>,
+    /// Когда токен истекает, секунды Unix.
+    pub expires_at: Option<u64>,
+}
+
+/// Без самих токенов: Debug попадает в логи.
+impl std::fmt::Debug for SavedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SavedToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Пока токен лежит файлом в папке настроек. В приложении для Windows и macOS он
+/// переедет в системное хранилище (Диспетчер учётных данных, Связка ключей).
+pub fn load_token() -> Option<SavedToken> {
+    let text = std::fs::read_to_string(dir().join("token.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+pub fn save_token(token: &SavedToken) -> Result<()> {
+    std::fs::create_dir_all(dir())?;
+    std::fs::write(
+        dir().join("token.json"),
+        serde_json::to_string_pretty(token)?,
+    )?;
+    Ok(())
+}
+
+pub fn clear_token() {
+    let _ = std::fs::remove_file(dir().join("token.json"));
+}

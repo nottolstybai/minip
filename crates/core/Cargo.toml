@@ -1,0 +1,20 @@
+[package]
+name = "yminip-core"
+description = "Ядро yminip: вход, API Яндекс Музыки, плеер, спектр. Без зависимостей от GUI."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ureq = { version = "3.5", features = ["json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.11"
+hmac = "0.13"
+sha2 = "0.11"
+base64 = "0.23"
+directories = "6"
+rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
+rtrb = "0.4"
+realfft = "3.5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

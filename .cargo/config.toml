@@ -1,0 +1,13 @@
+# Сборка под Windows из WSL: нужен mingw-w64 (`sudo apt install mingw-w64`).
+# WSL умеет запускать .exe напрямую, поэтому `cargo wrun` открывает окно на Windows,
+# а `cargo wtest` гоняет тесты как Windows-программы.
+# На macOS просто `cargo run` / `cargo test`.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+[alias]
+wbuild = "build --target x86_64-pc-windows-gnu"
+wrun = "run --target x86_64-pc-windows-gnu"
+wtest = "test --target x86_64-pc-windows-gnu"
+wcheck = "check --target x86_64-pc-windows-gnu"
+wclippy = "clippy --target x86_64-pc-windows-gnu"

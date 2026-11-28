@@ -1,0 +1,31 @@
+[package]
+name = "yminip"
+description = "Компактный плеер Яндекс Музыки поверх всех окон"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+yminip-core.workspace = true
+# Обложки приходят из ядра уже в RGBA, поэтому кодеки картинок iced не нужны.
+# Рисует tiny-skia, на процессоре. Для окна 440×158 это дешевле видеокарты: замер на
+# Windows при 60 кадрах — 3,9% ядра и 17 МБ памяти против 6% и 180 МБ у wgpu (DX12),
+# почти вся разница — память видеодрайвера.
+iced = { version = "0.14", default-features = false, features = [
+    "tiny-skia",
+    "crisp",
+    "thread-pool",
+    "canvas",
+    "image-without-codecs",
+] }
+open = "5"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm"] }
+
+# macOS: пока оставляем и wgpu (только Metal) — проверим, как tiny-skia справляется
+# с прозрачным окном и Retina, и уберём лишнее.
+[target.'cfg(target_os = "macos")'.dependencies]
+iced = { version = "0.14", default-features = false, features = ["wgpu-bare"] }
+wgpu = { version = "27", default-features = false, features = ["metal"] }
