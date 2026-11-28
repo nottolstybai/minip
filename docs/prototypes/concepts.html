@@ -1,0 +1,1207 @@
+<title>Концепции minip</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Верстак: слева «рабочий стол» с окном плеера вверху, как на экране; справа — чем
+   отличается концепция, сценарии из брифа и черновик раскладки. */
+:root {
+  --page: #e8eaee;
+  --panel: #f5f6f8;
+  --ink: #16171b;
+  --ink-dim: #565a63;
+  --line: #d3d7de;
+  --accent: #9a5f0c;
+  --desk-1: #c4cad4;
+  --desk-2: #98a1b0;
+  --kbd-bg: #ffffff;
+  --kbd-line: #c2c7cf;
+  --font: "Onest", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --page: #0d0e11; --panel: #15161a; --ink: #ebeae6; --ink-dim: #9da0a8; --line: #2a2d33;
+    --accent: #f2c14e; --desk-1: #262b37; --desk-2: #101217; --kbd-bg: #1f2126; --kbd-line: #3a3e46;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --page: #0d0e11; --panel: #15161a; --ink: #ebeae6; --ink-dim: #9da0a8; --line: #2a2d33;
+  --accent: #f2c14e; --desk-1: #262b37; --desk-2: #101217; --kbd-bg: #1f2126; --kbd-line: #3a3e46;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+body { background: var(--page); color: var(--ink); font-family: var(--font); font-size: 14px; line-height: 1.45; }
+.wrap {
+  max-width: 1200px; margin: 0 auto; display: grid; gap: 18px;
+  padding-block: 28px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1 { margin: 0; font-weight: 600; font-size: clamp(22px, 2.3vw, 28px); letter-spacing: -0.01em; text-wrap: balance; }
+.lede { margin: 6px 0 0; color: var(--ink-dim); max-width: 72ch; }
+.kbd {
+  display: inline-block; font: 500 11.5px/1.5 var(--mono); padding: 0 6px; border-radius: 6px;
+  border: 1px solid var(--kbd-line); border-bottom-width: 2px; background: var(--kbd-bg); color: var(--ink);
+  white-space: nowrap;
+}
+.btn:focus-visible, .side input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.bench { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+@media (max-width: 920px) { .bench { grid-template-columns: minmax(0, 1fr); } }
+
+.desk {
+  position: relative; min-height: 480px; border-radius: 14px; overflow: hidden; border: 1px solid var(--line);
+  background: radial-gradient(120% 90% at 15% 0%, var(--desk-1), var(--desk-2));
+}
+.other {
+  position: absolute; left: 22px; bottom: 22px; width: min(320px, calc(100% - 44px));
+  border-radius: 10px; background: var(--panel); border: 1px solid var(--line); color: var(--ink-dim);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.18); font-size: 12.5px; overflow: hidden; cursor: default;
+}
+.other .bar { padding: 7px 12px; border-bottom: 1px solid var(--line); display: flex; gap: 6px; align-items: center; }
+.other .bar i { width: 9px; height: 9px; border-radius: 50%; background: var(--line); }
+.other .bar span { margin-left: 6px; }
+.other .body { padding: 10px 12px 14px; display: grid; gap: 7px; }
+.other .body i { display: block; height: 7px; border-radius: 4px; background: var(--line); }
+.other.active { border-color: var(--accent); }
+.desk-hint {
+  position: absolute; top: 34px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px);
+  padding: 8px 14px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+  color: var(--ink-dim); font-size: 13px; text-align: center;
+}
+.focus-note {
+  position: absolute; right: 22px; bottom: 22px; width: max-content; max-width: calc(100% - 44px);
+  padding: 6px 12px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line);
+  color: var(--ink-dim); font-size: 12.5px;
+}
+
+.side { min-width: 0; display: grid; gap: 0; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.side section { padding: 14px 16px; border-top: 1px solid var(--line); min-width: 0; }
+.side section:first-child { border-top: 0; }
+.side h2 { margin: 0 0 8px; font-size: 11.5px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-dim); }
+.side p { margin: 0; }
+.traits { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 10px 0 0; font-size: 13px; }
+.traits dt { color: var(--ink-dim); }
+.traits dd { margin: 0; }
+.scen { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.scen label { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: start; cursor: pointer; }
+.scen input { margin: 3px 0 0; accent-color: var(--accent); }
+.scen .how { grid-column: 2; color: var(--ink-dim); font-size: 12.5px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.keymap { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 12px; font-size: 13px; margin-top: 10px; align-items: center; }
+.keymap dt { display: flex; gap: 3px; flex-wrap: wrap; }
+.keymap dd { margin: 0; color: var(--ink-dim); }
+details summary { cursor: pointer; font-weight: 500; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn {
+  font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--page); color: var(--ink);
+}
+.small { color: var(--ink-dim); font-size: 12.5px; margin-top: 8px !important; }
+
+/* ——— Окно плеера. Своя тёмная гамма из обложки: фон и акценты ставит скрипт. ——— */
+.player {
+  --bg: #18191d; --acc: #f2c14e; --acc2: #f08a4b; --acc-soft: rgba(242, 193, 78, 0.16); --bg-glass: rgba(24, 25, 29, 0.86);
+  --text: #eeedea; --dim: rgba(238, 237, 234, 0.6); --rest: rgba(255, 255, 255, 0.06);
+  --sel: rgba(255, 255, 255, 0.1); --err: #ff8a7a;
+  position: absolute; top: 28px; left: 50%; transform: translateX(-50%);
+  width: min(440px, calc(100% - 32px)); border-radius: 12px; overflow: hidden;
+  background: var(--bg); color: var(--text); font: 400 13px/1.35 var(--font);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  transition: opacity 0.14s ease, transform 0.14s ease, box-shadow 0.2s ease;
+  outline: none; font-variant-numeric: tabular-nums;
+}
+.player.gone { opacity: 0; transform: translateX(-50%) translateY(-8px) scale(0.985); pointer-events: none; }
+.player.inactive { filter: saturate(0.85) brightness(0.92); }
+.ic { width: 18px; height: 18px; flex: none; display: block; }
+.heart { width: 15px; height: 15px; }
+.heart path { fill: none; stroke: var(--dim); stroke-width: 1.8; }
+.heart.on path { fill: var(--acc); stroke: var(--acc); }
+.fade { display: block; white-space: nowrap; overflow: hidden; min-width: 0; }
+.fade.over { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 22px), transparent); }
+.cover { width: var(--s); height: var(--s); border-radius: 6px; flex: none; }
+.cover.empty { background: var(--rest); }
+.cover.mini { border-radius: 5px; }
+.meta { min-width: 0; flex: 1; display: grid; gap: 2px; }
+.meta > * { min-width: 0; }
+.title { display: flex; align-items: center; gap: 6px; min-width: 0; font-weight: 500; font-size: 15px; }
+.title .fade { flex: 0 1 auto; }
+.artist { color: var(--dim); }
+.time { color: var(--dim); font-size: 12px; white-space: nowrap; }
+.src { color: var(--dim); font-size: 12px; }
+canvas.viz { display: block; width: 100%; height: 100%; cursor: pointer; }
+
+.line { display: flex; align-items: center; gap: 8px; height: 42px; padding: 0 14px; }
+.line .ic { color: var(--dim); }
+.line input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text);
+  font: 500 15px/20px var(--font); caret-color: var(--acc); padding: 0;
+}
+.line input::placeholder { color: var(--dim); font-weight: 400; }
+.lchip { font-size: 12px; padding: 2px 9px; border-radius: 999px; background: var(--acc-soft); color: var(--text); white-space: nowrap; }
+.pinb { display: none; color: var(--acc); }
+
+.list { display: flex; flex-direction: column; gap: 2px; padding: 2px 8px 8px; }
+.lh { font-size: 11px; letter-spacing: 0.07em; text-transform: uppercase; color: var(--dim); padding: 8px 10px 3px; }
+.row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 5px 10px; border-radius: 8px; cursor: default; }
+.row.sel { background: var(--sel); }
+.rt { display: grid; min-width: 0; flex: 1; }
+.rt .t { font-weight: 500; }
+.rt .t.cur { color: var(--acc); }
+.rt .s { color: var(--dim); font-size: 12px; }
+.rt .s.err { color: var(--err); }
+.right { margin-left: auto; display: flex; gap: 4px; align-items: center; color: var(--dim); font-size: 12px; flex: none; }
+.ri { width: 30px; height: 30px; border-radius: 6px; display: grid; place-items: center; background: var(--rest); color: var(--acc); flex: none; }
+.ri .heart { width: 16px; height: 16px; }
+.now { color: var(--acc); font-size: 12px; }
+.dur { min-width: 32px; text-align: right; }
+.k {
+  font: 500 11px/1 var(--mono); padding: 4px 6px; border-radius: 5px; color: var(--text);
+  background: var(--rest); border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.recording { color: var(--acc); }
+.unset { color: var(--dim); }
+.empty-note { color: var(--dim); padding: 14px 10px; }
+
+.toast {
+  position: absolute; z-index: 5; padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+  background: rgba(10, 10, 12, 0.78); color: var(--text); white-space: nowrap; pointer-events: none;
+  opacity: 0; transform: translateY(-4px); transition: opacity 0.15s ease, transform 0.15s ease;
+  display: flex; gap: 8px; align-items: center; max-width: calc(100% - 24px); overflow: hidden;
+}
+.toast.show { opacity: 1; transform: none; }
+.vbar { width: 70px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.15); overflow: hidden; flex: none; }
+.vbar i { display: block; height: 100%; background: var(--acc); }
+
+/* Карточка: размер постоянный, обложка и визуализатор — фон; поиск, палитра и текст — на месте плеера. */
+.card { height: 300px; }
+.card .c-glow {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    radial-gradient(70% 90% at 12% 10%, color-mix(in srgb, var(--acc) 26%, transparent), transparent 70%),
+    radial-gradient(60% 80% at 95% 85%, color-mix(in srgb, var(--acc2) 20%, transparent), transparent 70%);
+}
+.card .c-viz { position: absolute; left: 16px; right: 16px; bottom: 54px; height: 112px; transition: opacity 0.2s; }
+/* Сверху визуализатор растворяется в фоне карточки, без резкого края. */
+.card .c-viz:not(.thin) { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 45%); mask-image: linear-gradient(180deg, transparent 0, #000 45%); }
+.card .c-viz.dim { opacity: 0.18; pointer-events: none; }
+/* Текст песни: на месте обложки; визуализатор сжимается в полосу со шкалой трека. */
+.card .c-viz.thin { height: 30px; }
+.card .c-lyr-head { position: relative; display: flex; gap: 10px; align-items: center; padding: 14px 18px 0; }
+.card .c-lyr-head .title { font-size: 13.5px; }
+.card .c-lyr-head .artist { font-size: 12px; }
+.card .c-lyr {
+  position: absolute; left: 0; right: 0; top: 60px; bottom: 90px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, transparent, #000 24%, #000 76%, transparent);
+  mask-image: linear-gradient(180deg, transparent, #000 24%, #000 76%, transparent);
+}
+.card .c-lyr-lines { padding: 0 22px; transition: transform 0.35s ease; }
+.card .ly { font-size: 15px; line-height: 1.3; padding: 3px 0; color: var(--dim); opacity: 0.5; transition: color 0.25s, opacity 0.25s; }
+.card .ly.near { opacity: 0.85; }
+.card .ly.cur { color: var(--text); opacity: 1; font-size: 18px; font-weight: 600; }
+.card .c-lyr-empty { position: absolute; left: 18px; right: 18px; top: 60px; bottom: 90px; display: grid; place-items: center; color: var(--dim); text-align: center; }
+@media (prefers-reduced-motion: reduce) { .card .c-lyr-lines { transition: none; } }
+.card .c-hero { position: relative; display: flex; gap: 14px; align-items: center; padding: 18px 18px 0; }
+.card .c-title { font-weight: 600; font-size: 19px; letter-spacing: -0.01em; }
+.card .c-sub { color: var(--dim); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.card .c-heart .heart { width: 22px; height: 22px; }
+.card .c-list {
+  position: absolute; top: 0; left: 0; right: 0; bottom: 48px; overflow-y: auto; padding-top: 6px;
+  background: var(--bg-glass); scrollbar-width: thin;
+}
+.card .c-line {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 48px;
+  border-top: 1px solid var(--rest); background: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+.card .c-line .line { height: 48px; }
+.card .c-pin {
+  position: absolute; top: 12px; right: 14px; z-index: 3; display: none; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--acc); padding: 3px 9px 3px 7px; border-radius: 999px; background: rgba(0, 0, 0, 0.28);
+}
+.card .c-pin .ic { width: 14px; height: 14px; }
+.card.pinned .c-pin { display: flex; }
+.card .toast { bottom: 60px; left: 50%; transform: translate(-50%, 4px); }
+.card .toast.show { transform: translate(-50%, 0); }
+
+/* Вход — общий для всех концепций. */
+.player.is-login { height: auto; }
+.login { padding: 18px 18px 16px; display: grid; gap: 12px; }
+.l-title { font-weight: 500; font-size: 15px; }
+.l-row { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+.l-code { font-weight: 500; font-size: 30px; letter-spacing: 0.04em; color: var(--acc); }
+.l-note { color: var(--dim); }
+.l-hint { color: var(--dim); font-size: 12.5px; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.dots::after { content: "…"; animation: blink 1.2s infinite; }
+@keyframes blink { 50% { opacity: 0.2; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .player, .toast, .card .c-viz { transition: none; }
+  .dots::after { animation: none; }
+}
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Карточка minip</h1>
+    <p class="lede">Прототип интерфейса по брифу. Кликни по окну плеера, чтобы клавиши шли в прототип.
+      <span class="kbd">F2</span> здесь вместо <span class="kbd">Win</span>+<span class="kbd">Y</span>, клик по рабочему столу — как переход в другую программу.
+      Музыка, обложки, плейлисты и тексты песен выдуманы.</p>
+  </header>
+
+  <div class="bench">
+    <section class="desk" id="desk" aria-label="Рабочий стол">
+      <div class="other" id="other" aria-hidden="true">
+        <div class="bar"><i></i><i></i><i></i><span>Другая программа</span></div>
+        <div class="body"><i style="width:82%"></i><i style="width:64%"></i><i style="width:90%"></i><i style="width:46%"></i></div>
+      </div>
+      <div class="player card" id="player" tabindex="-1" aria-label="Окно плеера"></div>
+      <div class="desk-hint" id="deskHint" hidden>Окно спрятано · <span class="kbd">F2</span> — показать</div>
+      <div class="focus-note" id="focusNote" hidden>Окно закреплено, но не в фокусе · клик по нему или <span class="kbd">F2</span></div>
+    </section>
+
+    <aside class="side">
+      <section>
+        <h2>Как устроено</h2>
+        <p id="cLede"></p>
+        <dl class="traits" id="cTraits"></dl>
+      </section>
+      <section>
+        <h2>Сценарии из брифа</h2>
+        <ol class="scen" id="scen"></ol>
+        <p class="small">Отметки хранятся в этом браузере, отдельно для каждой концепции.</p>
+      </section>
+      <section>
+        <details>
+          <summary>Раскладка (черновик из брифа)</summary>
+          <dl class="keymap" id="keymap"></dl>
+        </details>
+      </section>
+      <section>
+        <h2>Состояния</h2>
+        <div class="btns">
+          <button class="btn" id="btnLogin" type="button">Экран входа</button>
+          <button class="btn" id="btnReset" type="button">Начать заново</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div>
+
+<script>
+(() => {
+  'use strict';
+
+  // ——— Мелочи ———
+  const $ = (s, r = document) => r.querySelector(s);
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const fmt = (s) => { s = Math.max(0, Math.floor(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const hash = (str) => { let h = 2166136261; for (const ch of String(str)) { h ^= ch.codePointAt(0); h = Math.imul(h, 16777619); } return h >>> 0; };
+  const rgb = (hex) => { const n = parseInt(hex.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+  const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  const mix = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const plural = (n, one, few, many) => {
+    const a = n % 10, b = n % 100;
+    return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 12 || b > 14) ? few : many;
+  };
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const store = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* без хранилища — просто не запоминаем */ } },
+  };
+
+  // ——— Выдуманные данные ———
+  const PAL = [
+    { bg: '#12202a', acc: ['#7fd3e6', '#a99bf0'] },
+    { bg: '#251d10', acc: ['#f2c14e', '#f08a4b'] },
+    { bg: '#141a2e', acc: ['#6fa8ff', '#c58cff'] },
+    { bg: '#2a1622', acc: ['#ff8fb1', '#ffd27a'] },
+    { bg: '#1a1f19', acc: ['#b8e07a', '#6fd6a8'] },
+    { bg: '#0f1c23', acc: ['#9fe3ff', '#7aa7ff'] },
+    { bg: '#1e1526', acc: ['#e59bff', '#7ee0d0'] },
+    { bg: '#21180f', acc: ['#ffb36b', '#ff7a6b'] },
+    { bg: '#170f24', acc: ['#ff5fa2', '#5ff2ff', '#ffe066'] },
+    { bg: '#1a1d24', acc: ['#ffd27a'] },
+    { bg: '#0f1d1d', acc: ['#5fe0c0', '#a0f070'] },
+    { bg: '#24141a', acc: ['#ff9a7a', '#ffcf6b'] },
+  ];
+  const DEFAULT_PAL = { bg: '#18191d', acc: ['#f2c14e', '#f08a4b'] };
+  const CATALOG = [
+    ['Северный ветер', 'Лёгкие люди', 214, 0],
+    ['Пыльца', 'Ночной трамвай', 187, 1],
+    ['Blue Hour', 'Marlow Fields', 241, 2],
+    ['Kōen no asa', 'Hoshizora Club', 203, 3],
+    ['Paper Moons', 'The Quiet Arcade', 228, 4],
+    ['Под лёд', 'Сёстры Март', 196, 5],
+    ['Glass Garden', 'Aurelia Kim', 252, 6],
+    ['Медленно', 'Дом у моря', 233, 7],
+    ['Night Drive FM', 'Neon Atlas', 265, 8],
+    ['Слишком рано', 'Лёгкие люди', 178, 9],
+    ['Orbit', 'Marlow Fields', 219, 10],
+    ['Тёплый шум', 'Ночной трамвай', 206, 11],
+    ['Вечерний свет', 'Дом у моря', 244, 7],
+    ['Low Tide', 'Aurelia Kim', 199, 5],
+  ].map(([title, artist, dur, p], i) => ({ id: 't' + i, title, artist, dur, pal: PAL[p] }));
+  const ARTISTS = [...new Set(CATALOG.map((t) => t.artist))];
+  const GEN = new Map();
+  const byId = (id) => CATALOG.find((t) => t.id === id) || GEN.get(id);
+  const OWN = [
+    { id: 'wave', kind: 'wave', title: 'Моя волна' },
+    { id: 'liked', kind: 'liked', title: 'Мне нравится' },
+    { id: 'pl-eve', kind: 'playlist', title: 'Вечер', count: 31, tracks: ['t7', 't12', 't0', 't13', 't5'] },
+    { id: 'pl-run', kind: 'playlist', title: 'Для бега', count: 42, tracks: ['t8', 't1', 't10', 't3', 't11'] },
+    { id: 'pl-focus', kind: 'playlist', title: 'Фокус', count: 57, tracks: ['t4', 't2', 't6', 't13', 't9'] },
+    { id: 'pl-summer', kind: 'playlist', title: 'Летом 2026', count: 19, tracks: ['t3', 't9', 't1', 't11'] },
+  ];
+  const LIKED_START = ['t0', 't3', 't6', 't12'];
+  const LIKED_OTHERS = 244; // остальные лайки аккаунта, которых в прототипе нет
+  const EFFECTS = ['Эквалайзер', 'Силуэт', 'Осциллограф'];
+  // Текст песен выдуман целиком; у инструменталов текста нет.
+  const LYRIC_POOL = [
+    'Ночь отпускает город по одному окну',
+    'Я слышу, как ветер считает мои шаги',
+    'Мы оставили свет в пустом дворе',
+    'И ничего не сказали, но всё поняли',
+    'Утро приходит медленно, как трамвай',
+    'Сколько ещё до весны, никто не знает',
+    'Тёплый шум из соседней комнаты',
+    'Держит меня, когда я не держусь',
+    'Под лёд уходят лишние слова',
+    'А мы остаёмся там, где было светло',
+    'Скажи мне что-нибудь простое',
+    'Чтобы легче было идти домой',
+  ];
+  const INSTRUMENTAL = new Set(['t8', 't10']);
+  const lyricsCache = new Map();
+  function lyricsFor(t) {
+    if (!t || INSTRUMENTAL.has(t.id)) return null;
+    if (!lyricsCache.has(t.id)) {
+      const h = hash(t.id), lines = [];
+      let at = 6 + (h % 6), k = h % LYRIC_POOL.length;
+      while (at < t.dur - 8) {
+        if (lines.length && lines.length % 9 === 0) { lines.push({ at, text: '♪' }); at += 8; continue; }
+        lines.push({ at, text: LYRIC_POOL[k % LYRIC_POOL.length] });
+        k += 1;
+        at += 4.2 + ((h >> (lines.length % 20)) & 3) * 0.7;
+      }
+      lyricsCache.set(t.id, lines);
+    }
+    return lyricsCache.get(t.id);
+  }
+  const GLOBALS = [
+    { id: 'toggleWindow', name: 'Показать / спрятать окно', spec: 'Win+Y' },
+    { id: 'playPause', name: 'Играть / пауза', spec: null },
+    { id: 'next', name: 'Следующий трек', spec: null },
+    { id: 'prev', name: 'Предыдущий трек', spec: null },
+    { id: 'like', name: 'Лайк', spec: null },
+    { id: 'dislike', name: 'Дизлайк', spec: null },
+    { id: 'volUp', name: 'Громче', spec: null },
+    { id: 'volDown', name: 'Тише', spec: null },
+  ];
+
+  const CARD = {
+    lede: 'Окно постоянного размера: обложка и визуализатор на весь фон, строка внизу. Поиск, палитра и текст песни открываются на месте плеера.',
+    traits: [['Окно', '440×300, не меняет размер'], ['Визуализатор', 'фон карточки; с текстом — полоса. В первой версии — эквалайзер'], ['Пустая строка', 'твоё — по ↓'], ['Палитра', 'на месте плеера'], ['Закрепление', 'значок в углу'], ['Текст песни', 'на месте обложки, Ctrl+T (на будущее)']],
+  };
+  // Клавиши — как есть, обычный текст — с «~» в начале.
+  const SCENARIOS = [
+    ['Включить волну', ['F2', '~·', 'Space', '~·', 'Esc']],
+    ['Найти песню', ['~печатаешь ·', '↑', '↓', '~·', 'Enter']],
+    ['Не нравится трек в волне', ['Ctrl+D']],
+    ['Понравился трек', ['Ctrl+L']],
+    ['Свой плейлист', ['~«веч» ·', 'Enter']],
+    ['Сделать тише', ['Alt+↓', '~несколько раз']],
+    ['Смотреть, что играет', ['Ctrl+P', '~· клик по рабочему столу']],
+    ['Забыл сочетание', ['Ctrl+K', '~· «лайк» ·', 'Enter']],
+    ['Первый запуск', ['~кнопка «Экран входа» ·', 'Enter']],
+    ['Глобальное сочетание', ['Ctrl+K', '~· «сочет» ·', '↓', '~·', 'Enter', '~· новое сочетание']],
+    ['Перемешать «Мне нравится»', ['Ctrl+S', '~·', '↓', '~· «Мне нравится» ·', 'Enter']],
+  ];
+  const KEYMAP = [
+    [['печать'], 'поиск'],
+    [['↑', '↓', 'Enter'], 'выбрать, играть'],
+    [['Space'], 'пауза / играть, когда строка пустая'],
+    [['Alt', '→'], 'следующий трек (Alt+← — предыдущий)'],
+    [['Alt', '↑'], 'громче (Alt+↓ — тише)'],
+    [['Alt', 'Shift', '→'], 'вперёд на 10 секунд'],
+    [['Ctrl', 'S'], 'перемешать / по порядку'],
+    [['Ctrl', 'L'], 'лайк, повторно — убрать'],
+    [['Ctrl', 'D'], 'дизлайк и следующий трек'],
+    [['Ctrl', 'P'], 'закрепить / открепить окно'],
+    [['Ctrl', 'T'], 'текст песни (на будущее)'],
+    [['Tab'], 'эффект визуализатора'],
+    [['Ctrl', 'K'], 'палитра: все команды и настройки по группам'],
+    [['Ctrl', ','], 'палитра сразу на глобальных сочетаниях'],
+    [['Esc'], 'очистить → закрыть → спрятать'],
+  ];
+
+  // ——— Состояние ———
+  const fresh = () => ({
+    visible: true, active: true, pinned: false, login: false, loginWaiting: false,
+    mode: 'player', query: '', pq: '', listOpen: false, sel: 0,
+    queue: [], index: -1, source: null, playback: 'idle', position: 0, volume: 70,
+    liked: new Set(LIKED_START), disliked: new Set(), effect: 0, toast: null, lyrics: false,
+    shuffle: false, baseQueue: [],
+    recording: null, recErr: null, globals: GLOBALS.map((g) => ({ ...g })),
+  });
+  const S = fresh();
+  const current = () => (S.index >= 0 ? S.queue[S.index] : null);
+
+  // ——— Элементы, которые живут между перерисовками ———
+  const player = $('#player'), desk = $('#desk'), other = $('#other');
+  const deskHint = $('#deskHint'), focusNote = $('#focusNote');
+  const I = {
+    search: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15 15l5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    pin: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z" fill="currentColor"/><path d="M12 14v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    wave: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12c3-8 6-8 9 0s6 8 9 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+    list: '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h11M4 12h11M4 17h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="17.5" cy="17" r="2.5" fill="currentColor"/><path d="M20 17V8" stroke="currentColor" stroke-width="2"/></svg>',
+    heart: (on) => `<svg class="ic heart${on ? ' on' : ''}" viewBox="0 0 24 24" role="img" aria-label="${on ? 'В «Мне нравится»' : 'Не в «Мне нравится»'}"><path d="M12 20.5s-7.2-4.4-9.3-8.7C1.2 8.6 3.1 5 6.6 5c2.2 0 3.6 1.2 5.4 3.1C13.8 6.2 15.2 5 17.4 5c3.5 0 5.4 3.6 3.9 6.8-2.1 4.3-9.3 8.7-9.3 8.7z"/></svg>`,
+  };
+  const lineEl = document.createElement('div');
+  lineEl.className = 'line';
+  lineEl.innerHTML = `<span class="lchip" hidden></span>${I.search}<input id="line" type="text" autocomplete="off" spellcheck="false" aria-label="Поиск"><span class="pinb" title="Окно закреплено">${I.pin}</span>`;
+  const input = lineEl.querySelector('input');
+  const lchip = lineEl.querySelector('.lchip');
+  const toastEl = document.createElement('div');
+  toastEl.className = 'toast';
+  toastEl.setAttribute('role', 'status');
+  const canvas = document.createElement('canvas');
+  canvas.className = 'viz';
+  canvas.setAttribute('aria-label', 'Визуализатор и шкала трека');
+  const ctx = canvas.getContext('2d');
+  let dpr = Math.max(1, window.devicePixelRatio || 1);
+
+  // ——— Цвета из обложки: плавная смена за 300 мс ———
+  const toLook = (p) => { const acc = p.acc.map(rgb); while (acc.length < 3) acc.push(acc[acc.length - 1]); return { bg: rgb(p.bg), acc }; };
+  let look = toLook(DEFAULT_PAL), lookFrom = look, lookTo = look, lookStart = -1e9, lookDirty = true;
+  function setLook(p) { lookFrom = look; lookTo = toLook(p); lookStart = performance.now(); lookDirty = true; }
+  function stepLook(now) {
+    if (!lookDirty) return;
+    const t = reduced ? 1 : clamp((now - lookStart) / 300, 0, 1);
+    const e = t * t * (3 - 2 * t);
+    look = { bg: mix(lookFrom.bg, lookTo.bg, e), acc: lookFrom.acc.map((c, i) => mix(c, lookTo.acc[i], e)) };
+    const s = player.style;
+    s.setProperty('--bg', css(look.bg));
+    s.setProperty('--acc', css(look.acc[0]));
+    s.setProperty('--acc2', css(look.acc[1]));
+    s.setProperty('--acc-soft', css(look.acc[0], 0.18));
+    s.setProperty('--bg-glass', css(look.bg, 0.88));
+    if (t >= 1) lookDirty = false;
+  }
+
+  // ——— Плеер ———
+  let loadTimer = 0;
+  function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+  function waveBatch() {
+    const cur = current();
+    return shuffle(CATALOG.filter((t) => !S.disliked.has(t.id) && (!cur || t.id !== cur.id))).slice(0, 5);
+  }
+  function likedTracks() { return [...S.liked].reverse().map(byId).filter(Boolean); }
+  function playAt(i) {
+    S.index = i; S.position = 0; S.playback = 'loading';
+    if (S.source && S.source.kind === 'wave' && S.index >= S.queue.length - 2) S.queue.push(...waveBatch());
+    setLook(current().pal);
+    clearTimeout(loadTimer);
+    loadTimer = setTimeout(() => { if (S.playback === 'loading') { S.playback = 'playing'; render(); } }, 380);
+    render();
+  }
+  function startWave() { S.source = { id: 'wave', kind: 'wave', title: 'Моя волна' }; S.queue = waveBatch(); playAt(0); }
+  function playOwn(o) {
+    if (o.kind === 'wave') return startWave();
+    const q = o.kind === 'liked' ? likedTracks() : o.tracks.map(byId).filter(Boolean);
+    if (!q.length) { toast('Здесь пока пусто'); return; }
+    S.source = { id: o.id, kind: o.kind, title: o.title };
+    S.baseQueue = q;
+    S.queue = S.shuffle ? shuffle(q.slice()) : q;
+    playAt(0);
+  }
+  // Перемешать или вернуть порядок. Текущий трек доигрывает, меняется то, что после него.
+  function toggleShuffle() {
+    if (S.source && S.source.kind === 'wave') return toast('Волна и так подбирается на ходу');
+    S.shuffle = !S.shuffle;
+    const cur = current();
+    if (cur && S.baseQueue.length) {
+      if (S.shuffle) { S.queue = [cur, ...shuffle(S.baseQueue.filter((t) => t !== cur))]; S.index = 0; }
+      else { S.queue = S.baseQueue.slice(); S.index = Math.max(0, S.queue.indexOf(cur)); }
+    }
+    toast(S.shuffle ? 'Вперемешку' : 'По порядку');
+    render();
+  }
+  function toggle() {
+    if (S.playback === 'playing') S.playback = 'paused';
+    else if (S.playback === 'paused') S.playback = 'playing';
+    else if (S.playback === 'idle') { if (S.index >= 0) playAt(S.index); else startWave(); return; }
+    render();
+  }
+  function next() {
+    if (S.index < 0) return;
+    if (S.index + 1 < S.queue.length) playAt(S.index + 1);
+    else if (S.source && S.source.kind === 'wave') { S.queue.push(...waveBatch()); playAt(S.index + 1); }
+    else { S.playback = 'idle'; S.position = 0; toast('Очередь кончилась'); render(); }
+  }
+  function prev() {
+    if (S.index < 0) return;
+    const audible = S.playback === 'playing' || S.playback === 'paused';
+    if (S.index > 0 && !(audible && S.position >= 3)) playAt(S.index - 1);
+    else { S.position = 0; updateClock(); }
+  }
+  function seekBy(d) {
+    const t = current();
+    if (!t || !(S.playback === 'playing' || S.playback === 'paused')) return;
+    S.position = clamp(S.position + d, 0, t.dur - 1);
+    updateClock();
+    toast(d > 0 ? 'Вперёд на 10 секунд' : 'Назад на 10 секунд');
+  }
+  function vol(d) { S.volume = clamp(S.volume + d, 0, 100); toast(`Громкость ${S.volume}%`, true); }
+  function like() {
+    const t = current();
+    if (!t) return toast('Ничего не играет');
+    if (S.liked.has(t.id)) { S.liked.delete(t.id); toast('Убрано из «Мне нравится»'); }
+    else { S.liked.add(t.id); S.disliked.delete(t.id); toast('Добавлено в «Мне нравится»'); }
+    render();
+  }
+  function dislike() {
+    const t = current();
+    if (!t) return toast('Ничего не играет');
+    S.disliked.add(t.id); S.liked.delete(t.id);
+    toast(S.source && S.source.kind === 'wave' ? 'Дизлайк: волна больше его не поставит' : 'Дизлайк: трек пропущен');
+    next();
+  }
+  function setEffect(i) { S.effect = (i + EFFECTS.length) % EFFECTS.length; toast('Визуализатор: ' + EFFECTS[S.effect].toLowerCase()); }
+
+  // ——— Окно ———
+  function show() { S.visible = true; S.active = true; render(); focusIn(); }
+  function hide() {
+    S.visible = false; S.active = false; S.mode = 'player'; S.query = ''; S.listOpen = false;
+    S.recording = null; S.recErr = null; S.sel = 0; render();
+  }
+  function focusIn() { if (S.login) player.focus({ preventScroll: true }); else input.focus({ preventScroll: true }); }
+  function logout() {
+    clearTimeout(loadTimer);
+    Object.assign(S, { login: true, loginWaiting: false, mode: 'player', query: '', listOpen: false, sel: 0, queue: [], index: -1, source: null, playback: 'idle', position: 0 });
+    setLook(DEFAULT_PAL); S.visible = true; S.active = true; render(); focusIn();
+  }
+  function loginGo() {
+    if (S.loginWaiting) return;
+    S.loginWaiting = true; render();
+    setTimeout(() => { S.login = false; S.loginWaiting = false; render(); focusIn(); toast('Вход выполнен'); }, 1600);
+  }
+
+  // ——— Подсказки поверх окна ———
+  function toast(text, volume = false) { S.toast = { text, volume, until: performance.now() + 1700 }; updateToast(); }
+  function updateToast() {
+    const t = S.toast;
+    toastEl.classList.toggle('show', !!t);
+    if (!t) return;
+    toastEl.innerHTML = esc(t.text) + (t.volume ? `<span class="vbar"><i style="width:${S.volume}%"></i></span>` : '');
+  }
+
+  // ——— Палитра: все команды и настройки, по группам ———
+  const GROUPS = ['Воспроизведение', 'Музыка', 'Окно', 'Визуализатор', 'Глобальные сочетания', 'Аккаунт'];
+  const HOTKEYS_GROUP = 'Глобальные сочетания';
+  function paletteEntries() {
+    const t = current(), liked = t && S.liked.has(t.id);
+    const cmd = (group, id, name, keys, alias = '', extra = {}) => ({ type: 'cmd', group, c: { id, name, keys, alias, ...extra } });
+    return [
+      cmd('Воспроизведение', 'toggle', 'Играть / пауза', ['Space'], 'плей стоп'),
+      cmd('Воспроизведение', 'next', 'Следующий трек', ['Alt', '→'], 'вперёд дальше'),
+      cmd('Воспроизведение', 'prev', 'Предыдущий трек', ['Alt', '←'], 'назад'),
+      cmd('Воспроизведение', 'fwd', 'Вперёд на 10 секунд', ['Alt', 'Shift', '→'], 'перемотка'),
+      cmd('Воспроизведение', 'back', 'Назад на 10 секунд', ['Alt', 'Shift', '←'], 'перемотка'),
+      cmd('Воспроизведение', 'shuffle', S.shuffle ? 'Играть по порядку' : 'Перемешать', ['Ctrl', 'S'], 'вперемешку случайно перемешивание порядок'),
+      cmd('Воспроизведение', 'volUp', 'Громче', ['Alt', '↑'], 'громкость звук'),
+      cmd('Воспроизведение', 'volDown', 'Тише', ['Alt', '↓'], 'громкость звук'),
+      cmd('Музыка', 'like', liked ? 'Убрать лайк' : 'Лайк', ['Ctrl', 'L'], 'нравится сердце'),
+      cmd('Музыка', 'dislike', 'Дизлайк', ['Ctrl', 'D'], 'не нравится пропустить'),
+      cmd('Музыка', 'own', 'Показать твоё: волна, «Мне нравится», плейлисты', ['↓'], 'мои коллекция список'),
+      cmd('Музыка', 'wave', 'Включить «Мою волну»', [], 'волна'),
+      cmd('Музыка', 'liked', 'Включить «Мне нравится»', [], 'лайки коллекция'),
+      cmd('Музыка', 'lyrics', S.lyrics ? 'Скрыть текст песни' : 'Текст песни', ['Ctrl', 'T'], 'слова лирика караоке'),
+      cmd('Окно', 'pin', S.pinned ? 'Открепить окно' : 'Закрепить окно', ['Ctrl', 'P'], 'поверх всех'),
+      cmd('Окно', 'hide', 'Спрятать окно', ['Esc'], 'закрыть'),
+      cmd('Визуализатор', 'effNext', 'Следующий эффект', ['Tab'], 'эффект'),
+      cmd('Визуализатор', 'effPrev', 'Предыдущий эффект', ['Shift', 'Tab'], 'эффект'),
+      ...EFFECTS.map((n, i) => cmd('Визуализатор', 'eff:' + i, n, [], 'эффект', { now: i === S.effect })),
+      ...S.globals.map((g) => ({ type: 'hotkey', group: HOTKEYS_GROUP, g })),
+      cmd('Аккаунт', 'logout', 'Выйти из аккаунта', [], '', { sub: 'Тестовый пользователь · Плюс' }),
+    ];
+  }
+  function openPalette(atHotkeys) {
+    S.mode = 'palette'; S.pq = ''; S.sel = 0; listScroll = 0;
+    if (atHotkeys) { S.sel = selectable().findIndex((e) => e.type === 'hotkey'); jumpTop = true; }
+    render();
+  }
+  function run(id) {
+    switch (id) {
+      case 'toggle': return toggle();
+      case 'next': return next();
+      case 'prev': return prev();
+      case 'volUp': return vol(10);
+      case 'volDown': return vol(-10);
+      case 'fwd': return seekBy(10);
+      case 'back': return seekBy(-10);
+      case 'like': return like();
+      case 'dislike': return dislike();
+      case 'own': S.mode = 'player'; S.query = ''; S.listOpen = true; S.sel = 0; listScroll = 0; return render();
+      case 'wave': return startWave();
+      case 'liked': return playOwn(OWN[1]);
+      case 'pin':
+        S.pinned = !S.pinned;
+        toast(S.pinned ? 'Окно закреплено' : 'Окно откреплено');
+        return render();
+      case 'effNext': setEffect(S.effect + 1); return render();
+      case 'effPrev': setEffect(S.effect - 1); return render();
+      case 'lyrics': S.lyrics = !S.lyrics; return render();
+      case 'shuffle': return toggleShuffle();
+      case 'hide': return hide();
+      case 'logout': return logout();
+      default:
+        if (id.startsWith('eff:')) { setEffect(+id.slice(4)); render(); }
+    }
+  }
+
+  // ——— Что показывать в списке ———
+  function ownSub(o) {
+    if (o.kind === 'wave') return 'Подбирается на ходу';
+    if (o.kind === 'liked') { const n = LIKED_OTHERS + S.liked.size; return `${n} ${plural(n, 'трек', 'трека', 'треков')}`; }
+    return `${o.count} ${plural(o.count, 'трек', 'трека', 'треков')}`;
+  }
+  function genTrack(q, k) {
+    const id = `g:${q}:${k}`;
+    if (!GEN.has(id)) {
+      const cap = q.charAt(0).toUpperCase() + q.slice(1);
+      const forms = [cap, `${cap} (Live)`, `${cap} — Remastered 2019`, `${cap} у моря`, `Ещё раз ${q}`, `${cap}, часть 2`, `${cap} (Acoustic)`, `${cap} навсегда`];
+      const h = hash(id);
+      GEN.set(id, { id, title: forms[k % forms.length], artist: ARTISTS[h % ARTISTS.length], dur: 150 + (h % 140), pal: PAL[(h >> 4) % PAL.length] });
+    }
+    return GEN.get(id);
+  }
+  function searchTracks(q) {
+    const out = CATALOG.filter((t) => `${t.title} ${t.artist}`.toLowerCase().includes(q)).slice(0, 8);
+    for (let k = 0; out.length < 8; k++) out.push(genTrack(q, k));
+    return out;
+  }
+  function listItems() {
+    if (S.mode === 'palette') {
+      // Ищем и по названию группы: «сочет» покажет все глобальные сочетания.
+      const words = S.pq.trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const hay = (e) => (e.type === 'hotkey'
+        ? `${e.g.name} сочетание горячая клавиша ${e.group}`
+        : `${e.c.name} ${e.c.alias} ${e.c.sub || ''} ${e.group}`).toLowerCase();
+      const found = paletteEntries().filter((e) => words.every((w) => hay(e).includes(w)));
+      const out = [];
+      for (const group of GROUPS) {
+        const part = found.filter((e) => e.group === group);
+        if (part.length) out.push({ type: 'header', text: group }, ...part);
+      }
+      return out;
+    }
+    const q = S.query.trim().toLowerCase();
+    if (!q) {
+      if (!S.listOpen) return [];
+      return [{ type: 'header', text: 'Твоё' }, ...OWN.map((o) => ({ type: 'own', o }))];
+    }
+    const items = [];
+    const own = OWN.filter((o) => o.title.toLowerCase().includes(q));
+    if (own.length) items.push({ type: 'header', text: 'Твоё' }, ...own.map((o) => ({ type: 'own', o })));
+    items.push({ type: 'header', text: 'Треки' }, ...searchTracks(q).map((t, i) => ({ type: 'track', t, i })));
+    return items;
+  }
+  const selectable = () => listItems().filter((x) => x.type !== 'header');
+
+  // ——— Разметка ———
+  const keys = (arr) => arr.map((k) => `<kbd class="k">${esc(k)}</kbd>`).join('');
+  function cover(t, size, cls = '') {
+    if (!t) return `<div class="cover empty ${cls}" style="--s:${size}px"></div>`;
+    const h = hash(t.id), a = t.pal.acc, b = a[1] || a[0];
+    const x1 = 18 + (h % 40), y1 = 15 + ((h >> 5) % 40), x2 = 55 + ((h >> 10) % 35), y2 = 50 + ((h >> 15) % 40);
+    const base = css(mix(rgb(t.pal.bg), [255, 255, 255], 0.07));
+    return `<div class="cover ${cls}" style="--s:${size}px;background:radial-gradient(circle at ${x1}% ${y1}%, ${a[0]} 0, transparent 60%),radial-gradient(circle at ${x2}% ${y2}%, ${b} 0, transparent 58%),${base}"></div>`;
+  }
+  function nowInfo() {
+    const t = current();
+    return t ? { title: t.title, artist: t.artist } : { title: 'Тишина', artist: 'Space — «Моя волна»' };
+  }
+  function timeHtml() {
+    const t = current();
+    if (!t) return '';
+    if (S.playback === 'loading') return 'Загрузка…';
+    const tail = S.playback === 'paused' ? ' · пауза' : S.playback === 'idle' ? ' · конец очереди' : '';
+    return `<span data-clock>${fmt(S.position)}</span> / ${fmt(t.dur)}${tail}`;
+  }
+  const heartHtml = () => { const t = current(); return t ? I.heart(S.liked.has(t.id)) : ''; };
+  const srcText = () => (S.source ? S.source.title + (S.shuffle && S.source.kind !== 'wave' ? ' · вперемешку' : '') : '');
+
+  function rowHtml(it, k, sel) {
+    const a = `class="row${sel ? ' sel' : ''}" data-k="${k}" role="option" aria-selected="${sel}"`;
+    if (it.type === 'own') {
+      const o = it.o, playing = S.source && S.source.id === o.id && S.index >= 0;
+      const icon = o.kind === 'wave' ? I.wave : o.kind === 'liked' ? I.heart(true) : I.list;
+      return `<div ${a}><span class="ri">${icon}</span><span class="rt"><span class="t fade">${esc(o.title)}</span><span class="s fade">${esc(ownSub(o))}</span></span><span class="right">${playing ? '<span class="now">играет</span>' : ''}</span></div>`;
+    }
+    if (it.type === 'track') {
+      const t = it.t, cur = current() && current().id === t.id;
+      return `<div ${a}>${cover(t, 30, 'mini')}<span class="rt"><span class="t fade${cur ? ' cur' : ''}">${esc(t.title)}</span><span class="s fade">${esc(t.artist)}</span></span><span class="right">${S.liked.has(t.id) ? I.heart(true) : ''}<span class="dur">${fmt(t.dur)}</span></span></div>`;
+    }
+    if (it.type === 'cmd') {
+      const c = it.c;
+      return `<div ${a}><span class="rt"><span class="t fade">${esc(c.name)}</span>${c.sub ? `<span class="s fade">${esc(c.sub)}</span>` : ''}</span><span class="right">${c.now ? '<span class="now">сейчас</span>' : ''}${keys(c.keys)}</span></div>`;
+    }
+    if (it.type === 'hotkey') {
+      const g = it.g, rec = S.recording === g.id, err = S.recErr && S.recErr.id === g.id ? S.recErr.text : '';
+      const val = rec ? '<span class="recording">Нажми сочетание…</span>' : g.spec ? keys(g.spec.split('+')) : '<span class="unset">не задано</span>';
+      return `<div ${a}><span class="rt"><span class="t fade">${esc(g.name)}</span>${err ? `<span class="s err">${esc(err)}</span>` : ''}</span><span class="right">${val}</span></div>`;
+    }
+    return '';
+  }
+  function listHtml(items) {
+    let k = -1;
+    const rows = items.map((it) => {
+      if (it.type === 'header') return `<div class="lh">${esc(it.text)}</div>`;
+      k += 1;
+      return rowHtml(it, k, k === S.sel);
+    }).join('');
+    return `<div class="list" role="listbox">${k >= 0 ? rows : rows + '<div class="empty-note">Ничего не нашлось</div>'}</div>`;
+  }
+
+  const VIEWS = {
+    c() {
+      const t = current(), n = nowInfo(), items = listItems(), listMode = items.length > 0;
+      const sub = [srcText(), timeHtml()].filter(Boolean).join(' · ');
+      const lyr = !listMode && S.lyrics;
+      return `
+        <div class="c-glow"></div>
+        <div class="c-viz${listMode ? ' dim' : ''}${lyr ? ' thin' : ''}" data-slot="viz"></div>
+        ${listMode ? `<div class="c-list scroll">${listHtml(items)}</div>` : lyr ? lyricsView(t, n) : `
+        <div class="c-hero">
+          ${cover(t, 76)}
+          <div class="meta"><div class="c-title fade">${esc(n.title)}</div><div class="artist fade">${esc(n.artist)}</div><div class="c-sub">${sub}</div></div>
+          <div class="c-heart">${heartHtml()}</div>
+        </div>`}
+        <div class="c-line" data-slot="line"></div>
+        <span class="c-pin">${I.pin}Закреплено</span>
+        <div data-slot="toast"></div>`;
+    },
+  };
+  function lyricsView(t, n) {
+    const lines = lyricsFor(t);
+    const body = !t ? '<div class="c-lyr-empty">Ничего не играет · Space — «Моя волна»</div>'
+      : !lines ? '<div class="c-lyr-empty">У этого трека нет текста</div>'
+      : `<div class="c-lyr"><div class="c-lyr-lines">${lines.map((l) => `<div class="ly">${esc(l.text)}</div>`).join('')}</div></div>`;
+    return `<div class="c-lyr-head">${cover(t, 34)}<div class="meta"><div class="title"><span class="fade">${esc(n.title)}</span>${heartHtml()}</div><div class="artist fade">${esc(n.artist)}${t ? ' · ' : ''}<span class="time">${timeHtml()}</span></div></div></div>${body}`;
+  }
+  // Текущая строка — по середине области, соседние приглушены.
+  let lyrIdx = -2;
+  function updateLyrics(force = false) {
+    const box = player.querySelector('.c-lyr-lines');
+    const lines = box && lyricsFor(current());
+    if (!lines) { lyrIdx = -2; return; }
+    let i = -1;
+    for (let j = 0; j < lines.length && lines[j].at <= S.position; j++) i = j;
+    if (i === lyrIdx && !force) return;
+    lyrIdx = i;
+    const els = box.children;
+    for (let j = 0; j < els.length; j++) { els[j].classList.toggle('cur', j === i); els[j].classList.toggle('near', Math.abs(j - i) === 1); }
+    const target = els[Math.max(0, i)];
+    const y = Math.round(box.parentElement.clientHeight / 2 - (target.offsetTop + target.offsetHeight / 2));
+    if (force) { box.style.transition = 'none'; box.style.transform = `translateY(${y}px)`; void box.offsetHeight; box.style.transition = ''; }
+    else box.style.transform = `translateY(${y}px)`;
+  }
+  function viewLogin() {
+    return `<div class="login">
+      <div class="l-title">Вход в Яндекс Музыку</div>
+      <div class="l-row"><div class="l-code">K7Q-4ZP</div><div class="l-note">${S.loginWaiting ? 'Ждём, пока введёшь код<span class="dots"></span>' : 'Код уже в буфере обмена'}</div></div>
+      <div class="l-hint">${keys(['Enter'])} открыть ya.ru/device · ${keys(['Esc'])} спрятать</div>
+    </div>`;
+  }
+
+  let listScroll = 0, jumpTop = false;
+  function render() {
+    const hadFocus = document.activeElement === input;
+    const ss = input.selectionStart, se = input.selectionEnd;
+    player.className = `player card mode-${S.mode}${S.pinned ? ' pinned' : ''}${S.visible ? '' : ' gone'}${S.login ? ' is-login' : ''}${S.visible && !S.active ? ' inactive' : ''}`;
+    player.innerHTML = S.login ? viewLogin() : VIEWS.c();
+    const ls = player.querySelector('[data-slot="line"]'); if (ls) ls.appendChild(lineEl);
+    const vs = player.querySelector('[data-slot="viz"]'); if (vs) vs.appendChild(canvas);
+    const ts = player.querySelector('[data-slot="toast"]'); (ts || player).appendChild(toastEl);
+    updateToast();
+
+    const val = S.mode === 'palette' ? S.pq : S.query;
+    if (input.value !== val) input.value = val;
+    input.placeholder = S.mode === 'palette' ? 'Команда или настройка' : 'Поиск · Ctrl+K — команды';
+    lchip.hidden = S.mode !== 'palette';
+    lchip.textContent = 'Палитра';
+
+    player.querySelectorAll('.fade').forEach((el) => el.classList.toggle('over', el.scrollWidth > el.clientWidth + 1));
+    const box = player.querySelector('.scroll');
+    if (box) {
+      box.scrollTop = listScroll;
+      const sel = box.querySelector('.row.sel');
+      if (sel && jumpTop) {
+        // Ctrl+, — группа сочетаний сверху, вместе с заголовком.
+        box.scrollTop = sel.offsetTop - 30;
+        jumpTop = false;
+      } else if (sel) {
+        const top = sel.offsetTop, bottom = top + sel.offsetHeight;
+        if (top < box.scrollTop + 4) box.scrollTop = top - 28;
+        else if (bottom > box.scrollTop + box.clientHeight - 4) box.scrollTop = bottom - box.clientHeight + 6;
+      }
+      listScroll = box.scrollTop;
+      box.addEventListener('scroll', () => { listScroll = box.scrollTop; }, { passive: true });
+    }
+    if (S.visible && S.active && !S.login) {
+      const a = document.activeElement;
+      if (hadFocus || !a || a === document.body || player.contains(a)) {
+        input.focus({ preventScroll: true });
+        if (hadFocus && ss != null) { try { input.setSelectionRange(ss, se); } catch (e) { /* поле только для чтения */ } }
+      }
+    }
+    deskHint.hidden = S.visible;
+    focusNote.hidden = !(S.visible && !S.active);
+    sizeCanvas();
+    updateLyrics(true);
+  }
+  function updateClock() {
+    player.querySelectorAll('[data-clock]').forEach((el) => { el.textContent = fmt(S.position); });
+    updateLyrics();
+  }
+
+  // ——— Клавиши ———
+  function escape() {
+    if (S.mode !== 'player') { S.mode = 'player'; S.sel = 0; listScroll = 0; return render(); }
+    if (S.query) { S.query = ''; S.listOpen = false; S.sel = 0; listScroll = 0; return render(); }
+    if (S.listOpen) { S.listOpen = false; S.sel = 0; return render(); }
+    if (S.lyrics) { S.lyrics = false; return render(); }
+    hide();
+  }
+  function move(d) {
+    const items = selectable();
+    if (!items.length) {
+      if (d > 0 && S.mode === 'player' && !S.query) { S.listOpen = true; S.sel = 0; listScroll = 0; render(); }
+      return;
+    }
+    S.sel = clamp(S.sel + d, 0, items.length - 1);
+    render();
+  }
+  function closeList() { S.query = ''; S.listOpen = false; S.sel = 0; listScroll = 0; }
+  function activate() {
+    const it = selectable()[S.sel];
+    if (!it) return;
+    if (it.type === 'own') { closeList(); playOwn(it.o); render(); }
+    else if (it.type === 'track') {
+      const q = S.query.trim();
+      const base = searchTracks(q.toLowerCase());
+      S.source = { id: 'search', kind: 'search', title: `Поиск «${q}»` };
+      S.baseQueue = base;
+      closeList();
+      if (S.shuffle) { S.queue = [it.t, ...shuffle(base.filter((t) => t !== it.t))]; playAt(0); }
+      else { S.queue = base; playAt(it.i); }
+    } else if (it.type === 'cmd') { S.mode = 'player'; S.sel = 0; listScroll = 0; render(); run(it.c.id); }
+    else if (it.type === 'hotkey') { S.recording = it.g.id; S.recErr = null; render(); }
+  }
+  function keyName(code) {
+    if (code.startsWith('Key')) return code.slice(3);
+    if (code.startsWith('Digit')) return code.slice(5);
+    if (/^F\d+$/.test(code)) return code;
+    const m = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Space: 'Space', Comma: ',', Period: '.', Slash: '/', Semicolon: ';', Quote: "'", BracketLeft: '[', BracketRight: ']', Minus: '-', Equal: '=', Backquote: '`', Enter: 'Enter', Home: 'Home', End: 'End', PageUp: 'PgUp', PageDown: 'PgDn', Insert: 'Ins' };
+    return m[code] || (code.startsWith('Numpad') ? 'Num' + code.slice(6) : null);
+  }
+  function record(e) {
+    const id = S.recording, g = S.globals.find((x) => x.id === id);
+    if (e.key === 'Escape') { S.recording = null; S.recErr = null; return render(); }
+    if (['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'OS'].includes(e.key)) return;
+    if (e.key === 'Backspace' || e.key === 'Delete') {
+      if (id === 'toggleWindow') S.recErr = { id, text: 'Это сочетание нельзя убрать: иначе окно не вернуть' };
+      else { g.spec = null; S.recording = null; S.recErr = null; }
+      return render();
+    }
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    if (e.metaKey) mods.push('Win');
+    if (!mods.length) { S.recErr = { id, text: 'Нужна клавиша вместе с Ctrl, Alt, Shift или Win' }; return render(); }
+    const key = keyName(e.code);
+    if (!key) return;
+    const spec = [...mods, key].join('+');
+    const taken = S.globals.find((x) => x.id !== id && x.spec === spec);
+    if (taken) { S.recErr = { id, text: `Уже назначено: ${taken.name}` }; return render(); }
+    g.spec = spec; S.recording = null; S.recErr = null; render(); toast('Сочетание сохранено');
+  }
+  function onKey(e) {
+    if (e.isComposing) return;
+    if (e.key === 'F2') {
+      e.preventDefault();
+      if (!S.visible) show();
+      else if (!S.active) { S.active = true; render(); focusIn(); }
+      else hide();
+      return;
+    }
+    if (!S.visible || !S.active) return;
+    const a = document.activeElement;
+    if (a && a !== document.body && a !== input && !player.contains(a)) return; // фокус на панели справа
+    const stop = () => { e.preventDefault(); e.stopPropagation(); };
+    if (S.login) {
+      if (e.key === 'Enter') { stop(); loginGo(); } else if (e.key === 'Escape') { stop(); hide(); }
+      return;
+    }
+    if (S.recording) { stop(); return record(e); }
+    const ctrl = e.ctrlKey || e.metaKey, alt = e.altKey, shift = e.shiftKey, c = e.code;
+    if (ctrl && !alt) {
+      // Сверяем физическую клавишу: в русской раскладке на L — «д», на запятой — «б».
+      const map = { KeyK: 'palette', Comma: 'settingsToggle', KeyL: 'like', KeyD: 'dislike', KeyP: 'pin', KeyT: 'lyrics', KeyS: 'shuffle' };
+      const act = map[c];
+      if (act === 'palette' || act === 'settingsToggle') {
+        stop();
+        if (S.mode === 'palette') { S.mode = 'player'; S.sel = 0; listScroll = 0; return render(); }
+        return openPalette(act === 'settingsToggle');
+      }
+      if (act) { stop(); return run(act); }
+    }
+    if (alt && !ctrl) {
+      const map = shift ? { ArrowRight: 'fwd', ArrowLeft: 'back' } : { ArrowRight: 'next', ArrowLeft: 'prev', ArrowUp: 'volUp', ArrowDown: 'volDown' };
+      if (map[e.key]) { stop(); return run(map[e.key]); }
+    }
+    if (e.key === 'Tab' && !ctrl && !alt) { stop(); return run(shift ? 'effPrev' : 'effNext'); }
+    if (e.key === 'Escape') { stop(); return escape(); }
+    if (!ctrl && !alt && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) { stop(); return move(e.key === 'ArrowDown' ? 1 : -1); }
+    if (e.key === 'Enter' && !ctrl && !alt) { stop(); return activate(); }
+    if (e.key === ' ' && S.mode === 'player' && input.value === '' && !ctrl && !alt) { stop(); return run('toggle'); }
+  }
+  document.addEventListener('keydown', onKey, true);
+  input.addEventListener('input', () => {
+    if (S.mode === 'palette') S.pq = input.value;
+    else if (S.mode === 'player') { S.query = input.value; if (!S.query) S.listOpen = false; }
+    S.sel = 0; listScroll = 0;
+    render();
+  });
+
+  // ——— Мышь ———
+  player.addEventListener('mousedown', (e) => {
+    if (!S.visible) return;
+    if (!S.active) { S.active = true; render(); }
+    const row = e.target.closest('.row');
+    if (row) { e.preventDefault(); S.sel = +row.dataset.k; activate(); return; }
+    if (e.target === canvas) return;
+    if (e.target !== input) { e.preventDefault(); focusIn(); }
+  });
+  player.addEventListener('mousemove', (e) => {
+    const row = e.target.closest('.row');
+    if (!row) return;
+    const k = +row.dataset.k;
+    if (k === S.sel) return;
+    S.sel = k;
+    player.querySelectorAll('.row').forEach((r) => r.classList.toggle('sel', +r.dataset.k === k));
+  });
+  let hoverX = null;
+  const seekable = () => current() && (S.playback === 'playing' || S.playback === 'paused');
+  canvas.addEventListener('mousemove', (e) => {
+    const r = canvas.getBoundingClientRect();
+    hoverX = e.clientY - r.top >= r.height - 12 && seekable() ? clamp((e.clientX - r.left) / r.width, 0, 1) : null;
+  });
+  canvas.addEventListener('mouseleave', () => { hoverX = null; });
+  canvas.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    const r = canvas.getBoundingClientRect();
+    if (e.clientY - r.top >= r.height - 12) {
+      if (seekable()) { S.position = clamp((e.clientX - r.left) / r.width, 0, 1) * current().dur; updateClock(); }
+    } else run('effNext');
+    focusIn();
+  });
+  desk.addEventListener('mousedown', (e) => {
+    if (player.contains(e.target)) return;
+    other.classList.toggle('active', other.contains(e.target));
+    if (!S.visible || S.login) return;
+    if (S.pinned) { S.active = false; render(); input.blur(); }
+    else hide();
+  });
+
+  // ——— Визуализатор: спектр выдуманный, но живой ———
+  const N = 52, bars = new Float32Array(N), PH = [];
+  for (let i = 0; i < N; i++) PH.push([Math.random() * 6.283, 0.7 + Math.random() * 1.5, Math.random() * 6.283, 0.4 + Math.random() * 1.2]);
+  // Прошлые кадры спектра — для дальних кривых «Силуэта»; удержание пиков — для «Эквалайзера».
+  const HIST = [], COLS = 26, peaks = new Float32Array(COLS);
+  let vt = 0, beatAcc = 0, beat = 0, level = 0, histAcc = 0;
+  function analyse(dt) {
+    if (S.playback === 'paused') return; // на паузе картинка застывает
+    const live = S.playback === 'playing';
+    if (live) {
+      vt += dt; beatAcc += dt;
+      if (beatAcc >= 60 / 112) { beatAcc -= 60 / 112; beat = 1; }
+    }
+    beat = Math.max(0, beat - dt * 3.5);
+    const target = live ? 0.72 + 0.22 * Math.sin(vt * 0.23) * Math.sin(vt * 0.11 + 1.3) : 0;
+    level += (target - level) * Math.min(1, dt * 3);
+    for (let i = 0; i < N; i++) {
+      const [p1, f1, p2, f2] = PH[i], x = i / (N - 1);
+      const env = 0.95 - 0.5 * x + 0.18 * Math.sin(x * 9 + vt * 0.3);
+      const n = 0.5 + 0.5 * Math.sin(vt * f1 * 2.4 + p1) * Math.cos(vt * f2 * 1.7 + p2);
+      const kick = beat * (i < 7 ? 0.55 : 0.12 * (1 - x));
+      const tg = live ? clamp((0.15 + 0.7 * n) * env * level + kick, 0, 1) : 0;
+      bars[i] += (tg - bars[i]) * Math.min(1, dt * (tg > bars[i] ? 20 : 5));
+    }
+    histAcc += dt;
+    if (histAcc >= 0.07) { histAcc = 0; HIST.unshift(Float32Array.from(bars)); if (HIST.length > 6) HIST.pop(); }
+    for (let c = 0; c < COLS; c++) {
+      const v = Math.max(bars[2 * c], bars[2 * c + 1]);
+      peaks[c] = v > peaks[c] ? v : Math.max(0, peaks[c] - dt * 0.35);
+    }
+  }
+
+  // Осциллограф: сама звуковая волна одной линией, как в нынешнем плеере.
+  function drawScope(w, vh, d, frozen, g) {
+    const mid = vh / 2, pts = 110;
+    ctx.beginPath();
+    for (let j = 0; j <= pts; j++) {
+      const x = j / pts, b = bars[Math.min(N - 1, Math.floor(x * N))];
+      const amp = level * (0.35 + 0.65 * b) * (mid - 2 * d) * 0.9;
+      const y = mid + Math.sin(x * 19 + vt * 9) * Math.sin(x * 3.3 + vt * 2.1) * amp;
+      if (j) ctx.lineTo(x * w, y); else ctx.moveTo(x * w, y);
+    }
+    ctx.globalAlpha = frozen ? 0.45 : 1;
+    ctx.strokeStyle = g; ctx.lineWidth = 2 * d; ctx.lineJoin = 'bevel'; ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  // Силуэт: спектр плавной кривой с заливкой; позади — та же кривая из прошлых кадров,
+  // выше и бледнее, как дальние горы. В полосе — только ближняя кривая.
+  function resample(src) {
+    const P = 26, out = new Array(P);
+    for (let j = 0; j < P; j++) {
+      const i0 = Math.floor((j * N) / P), i1 = Math.floor(((j + 1) * N) / P);
+      let s = 0;
+      for (let i = i0; i < i1; i++) s += src[i];
+      out[j] = s / (i1 - i0);
+    }
+    return out;
+  }
+  function traceRidge(vals, w, vh, lift) {
+    let px = 0, py = 0;
+    vals.forEach((v, j) => {
+      const x = (j / (vals.length - 1)) * w, y = vh - lift - Math.max(1.5 * dpr, v * (vh - lift) * 0.9);
+      if (j === 0) ctx.moveTo(x, y); else ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+      px = x; py = y;
+    });
+    ctx.lineTo(px, py);
+  }
+  function drawRidges(w, vh, d, frozen, thin, g) {
+    const layers = thin ? [[bars, 0]] : [[HIST[5] || bars, 16 * d], [HIST[2] || bars, 8 * d], [bars, 0]];
+    const dim = frozen ? 0.5 : 1;
+    layers.forEach(([src, lift], k) => {
+      const vals = resample(src), front = k === layers.length - 1;
+      ctx.beginPath(); traceRidge(vals, w, vh, lift); ctx.lineTo(w, vh); ctx.lineTo(0, vh); ctx.closePath();
+      ctx.globalAlpha = dim * (front ? 0.26 : 0.08); ctx.fillStyle = g; ctx.fill();
+      ctx.beginPath(); traceRidge(vals, w, vh, lift);
+      ctx.globalAlpha = dim * (front ? 1 : 0.35); ctx.lineWidth = (front ? 2 : 1.25) * d; ctx.lineJoin = 'round'; ctx.strokeStyle = g; ctx.stroke();
+    });
+  }
+
+  // Эквалайзер: светодиодная матрица — столбики из точек и пик, который медленно опадает.
+  function drawDots(w, vh, d, frozen, g) {
+    const pitch = 8 * d, r = 1.7 * d, rows = Math.max(2, Math.floor(vh / pitch)), colW = w / COLS;
+    const dot = (c, row, rad) => { const x = c * colW + colW / 2, y = vh - pitch / 2 - row * pitch; ctx.moveTo(x + rad, y); ctx.arc(x, y, rad, 0, Math.PI * 2); };
+    ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(255,255,255,0.07)'; ctx.beginPath();
+    for (let c = 0; c < COLS; c++) for (let row = 0; row < rows; row++) dot(c, row, r);
+    ctx.fill();
+    ctx.fillStyle = g; ctx.globalAlpha = frozen ? 0.5 : 1; ctx.beginPath();
+    for (let c = 0; c < COLS; c++) {
+      const lit = Math.round(Math.max(bars[2 * c], bars[2 * c + 1]) * rows);
+      for (let row = 0; row < lit; row++) dot(c, row, r);
+    }
+    ctx.fill();
+    ctx.globalAlpha = frozen ? 0.45 : 0.9; ctx.beginPath();
+    for (let c = 0; c < COLS; c++) if (peaks[c] > 0.03) dot(c, Math.min(rows - 1, Math.round(peaks[c] * rows)), r * 1.15);
+    ctx.fill();
+  }
+  const rr = (x, y, w, h, r) => {
+    if (w <= 0 || h <= 0) return;
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, Math.min(r, w / 2, h / 2)); else ctx.rect(x, y, w, h);
+  };
+  function draw() {
+    const w = canvas.width, h = canvas.height;
+    if (!w || !h || !canvas.isConnected) return;
+    const d = dpr;
+    ctx.clearRect(0, 0, w, h);
+    const vh = h - 12 * d;
+    const g = ctx.createLinearGradient(0, 0, w, 0);
+    g.addColorStop(0, css(look.acc[0])); g.addColorStop(0.5, css(look.acc[1])); g.addColorStop(1, css(look.acc[2]));
+    const frozen = S.playback === 'paused';
+    const thin = !!(canvas.parentElement && canvas.parentElement.classList.contains('thin'));
+    if (S.effect === 0) drawDots(w, vh, d, frozen, g);
+    else if (S.effect === 1) drawRidges(w, vh, d, frozen, thin, g);
+    else drawScope(w, vh, d, frozen, g);
+    // Шкала трека: под курсором светлым — докуда перемотаем.
+    ctx.globalAlpha = 1;
+    const t = current(), prog = t ? clamp(S.position / t.dur, 0, 1) : 0;
+    const lh = (hoverX != null ? 5 : 3) * d, y = h - lh;
+    ctx.fillStyle = 'rgba(255,255,255,0.12)'; ctx.beginPath(); rr(0, y, w, lh, lh / 2); ctx.fill();
+    if (hoverX != null) {
+      const [p, q] = hoverX > prog ? [prog, hoverX] : [hoverX, prog];
+      ctx.fillStyle = 'rgba(255,255,255,0.3)'; ctx.beginPath(); rr(p * w, y, (q - p) * w, lh, lh / 2); ctx.fill();
+    }
+    if (prog > 0) { ctx.fillStyle = g; ctx.globalAlpha = frozen ? 0.6 : 1; ctx.beginPath(); rr(0, y, prog * w, lh, lh / 2); ctx.fill(); }
+    ctx.globalAlpha = 1;
+  }
+  function sizeCanvas() {
+    if (!canvas.isConnected) return;
+    dpr = Math.max(1, window.devicePixelRatio || 1);
+    const r = canvas.getBoundingClientRect();
+    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    if (w && h && (canvas.width !== w || canvas.height !== h)) { canvas.width = w; canvas.height = h; }
+  }
+  if (window.ResizeObserver) new ResizeObserver(sizeCanvas).observe(canvas);
+
+  // ——— Кадр ———
+  let last = performance.now(), clockAcc = 0, drawAcc = 0;
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    if (S.playback === 'playing') {
+      S.position += dt;
+      const t = current();
+      if (t && S.position >= t.dur) next();
+    }
+    stepLook(now);
+    drawAcc += dt;
+    // При «меньше движения» визуализатор обновляется 4 раза в секунду.
+    if (S.visible && (!reduced || drawAcc >= 0.25)) { analyse(reduced ? drawAcc : dt); draw(); drawAcc = 0; }
+    clockAcc += dt;
+    if (clockAcc >= 0.25) { clockAcc = 0; updateClock(); }
+    if (S.toast && now > S.toast.until) { S.toast = null; updateToast(); }
+    requestAnimationFrame(frame);
+  }
+
+  // ——— Панель справа ———
+  // Ключ прежний: отметки, сделанные на карточке, когда концепций было три, сохраняются.
+  function scenKey() { return 'minip-proto-scen-c'; }
+  function renderSide() {
+    $('#cLede').textContent = CARD.lede;
+    $('#cTraits').innerHTML = CARD.traits.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
+    const done = store.get(scenKey()) || [];
+    $('#scen').innerHTML = SCENARIOS.map(([name, how], i) => `
+      <li><label><input type="checkbox" data-i="${i}"${done[i] ? ' checked' : ''}><span>${i + 1}. ${esc(name)}</span>
+      <span class="how">${how.map((h) => (h.startsWith('~') ? `<span>${esc(h.slice(1))}</span>` : `<span class="kbd">${esc(h)}</span>`)).join('')}</span></label></li>`).join('');
+  }
+  $('#scen').addEventListener('change', (e) => {
+    const i = +e.target.dataset.i;
+    const done = store.get(scenKey()) || [];
+    done[i] = e.target.checked;
+    store.set(scenKey(), done);
+  });
+  $('#keymap').innerHTML = KEYMAP.map(([k, v]) => `<dt>${k.map((x) => `<span class="kbd">${esc(x)}</span>`).join('')}</dt><dd>${esc(v)}</dd>`).join('');
+  $('#btnLogin').addEventListener('click', () => logout());
+  $('#btnReset').addEventListener('click', () => {
+    clearTimeout(loadTimer);
+    Object.assign(S, fresh());
+    setLook(DEFAULT_PAL); renderSide(); render(); focusIn();
+  });
+
+  renderSide();
+  render();
+  stepLook(performance.now());
+  requestAnimationFrame(frame);
+})();
+</script>
