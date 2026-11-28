@@ -170,6 +170,8 @@ pub enum Message {
     /// Нажата глобальная горячая клавиша.
     Hotkey(Action),
     Tray(TrayAction),
+    /// Плеер запустили ещё раз (ярлыком): показать окно этой копии.
+    AnotherLaunch,
     Media(MediaEvent),
     WindowHandle(Option<usize>),
     ToggleSettings,
@@ -392,6 +394,10 @@ impl App {
                     }
                     Err(e) => log(&e),
                 }
+                let again = tx.clone();
+                yminip_core::single::on_show(move || {
+                    let _ = again.unbounded_send(Message::AnotherLaunch);
+                });
                 self.events = Some(tx);
                 self.open_player();
                 self.open_media();
@@ -425,7 +431,7 @@ impl App {
                 Task::none()
             }
             Message::Tray(TrayAction::Toggle) => self.toggle_window(),
-            Message::Tray(TrayAction::Show) => self.show(),
+            Message::Tray(TrayAction::Show) | Message::AnotherLaunch => self.show(),
             Message::Hotkey(Action::PlayPause) => self.update(Message::Toggle),
             Message::Hotkey(Action::Next) => self.update(Message::Next),
             Message::Hotkey(Action::Previous) => self.update(Message::Prev),

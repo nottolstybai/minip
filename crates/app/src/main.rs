@@ -14,6 +14,12 @@ mod widgets;
 use wgpu as _;
 
 fn main() -> iced::Result {
+    // Плеер уже работает — он покажет окно, а эта копия не нужна.
+    match yminip_core::single::claim() {
+        Ok(yminip_core::single::Claim::AlreadyRunning) => return Ok(()),
+        Ok(yminip_core::single::Claim::First) => {}
+        Err(e) => eprintln!("yminip: {e}"),
+    }
     // iced по умолчанию просит самую мощную видеокарту. Мини-плееру хватает встроенной:
     // на ноутбуке дискретная не просыпается ради полосок (на Windows замер дал минус
     // четверть процессорного времени на кадр). WGPU_POWER_PREF=high вернёт как было.

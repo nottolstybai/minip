@@ -21,6 +21,7 @@ pub mod hotkey;
 mod http;
 pub mod media;
 pub mod model;
+pub mod single;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod tray;
 
