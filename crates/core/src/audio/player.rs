@@ -23,7 +23,7 @@ use rodio::source::UniformSourceIterator;
 use rodio::{ChannelCount, Decoder, SampleRate, Source};
 
 use super::download::{Cancel, Stream};
-use super::spectrum::SampleRing;
+use super::ring::SampleRing;
 use crate::{Error, Result};
 
 /// Сколько звука держит кольцо между декодером и колбэком.

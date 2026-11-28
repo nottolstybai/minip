@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Result;
 use crate::hotkey::Action;
+use crate::visual::EffectKind;
 
 /// Папка настроек: `%APPDATA%\minip\config` на Windows,
 /// `~/Library/Application Support/minip` на macOS, `~/.config/minip` на Linux.
@@ -128,6 +129,9 @@ pub struct Settings {
     /// Где окно было в последний раз: левый верхний угол. На Windows — физические
     /// пиксели экрана, на macOS — точки.
     pub window: Option<[i32; 2]>,
+    /// Эффект визуализатора, [`EffectKind::id`]. Строка, а не перечисление: имя
+    /// из будущей версии не должно ломать чтение остальных настроек.
+    pub effect: Option<String>,
 }
 
 impl Settings {
@@ -158,6 +162,14 @@ impl Settings {
             Action::Next => &mut self.hotkey_next,
             Action::Previous => &mut self.hotkey_previous,
         } = spec;
+    }
+
+    /// Эффект визуализатора; не задан или незнакомый — по умолчанию.
+    pub fn effect(&self) -> EffectKind {
+        self.effect
+            .as_deref()
+            .and_then(EffectKind::from_id)
+            .unwrap_or_default()
     }
 }
 

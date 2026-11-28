@@ -165,15 +165,16 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     }
 
     let ring = player.samples();
-    let mut spectrum = minip_core::audio::Spectrum::new(48);
+    let mut analysis = minip_core::visual::Analysis::new(48);
     let tty = std::io::stdout().is_terminal();
     let started = Instant::now();
     let mut last_print = Instant::now();
     const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     loop {
         std::thread::sleep(Duration::from_millis(16));
-        let bars: String = spectrum
-            .update(ring)
+        analysis.update(Some(ring), Instant::now());
+        let bars: String = analysis
+            .bars()
             .iter()
             .map(|v| BLOCKS[((v * 7.99) as usize).min(7)])
             .collect();

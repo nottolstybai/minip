@@ -16,6 +16,7 @@ use minip_core::hotkey::{self, Action, Hotkeys};
 use minip_core::media::{MediaControls, MediaEvent};
 use minip_core::model::{Account, Track};
 use minip_core::tray::{Tray, TrayAction};
+use minip_core::visual::EffectKind;
 use minip_core::{Error, ErrorKind, Result, config};
 
 use crate::bg::{self, Slot};
@@ -67,6 +68,8 @@ pub struct App {
     window: Option<window::Id>,
     /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
     pub(crate) visible: bool,
+    /// Эффект визуализатора.
+    pub(crate) effect: EffectKind,
     settings: Settings,
     /// Глобальные сочетания. Без «показать / скрыть» и без трея окно не прячется:
     /// иначе его потом не вернуть (кнопки в панели задач нет).
@@ -210,6 +213,9 @@ pub enum Message {
     Next,
     Prev,
     Seek(f32),
+    /// Следующий эффект визуализатора: клик по нему или клавиша V.
+    NextEffect,
+    SetEffect(EffectKind),
 }
 
 impl App {
@@ -224,6 +230,7 @@ impl App {
         let mut app = Self {
             window: None,
             visible: true,
+            effect: settings.effect(),
             settings,
             hotkeys,
             hotkey_problem,
@@ -724,6 +731,14 @@ impl App {
                 }
                 Task::none()
             }
+            Message::SetEffect(effect) => {
+                self.set_effect(effect);
+                Task::none()
+            }
+            Message::NextEffect => {
+                self.set_effect(self.effect.next());
+                Task::none()
+            }
         }
     }
 
@@ -871,6 +886,11 @@ impl App {
             keyboard::Key::Named(Named::ArrowUp) if expanded && !self.results.is_empty() => {
                 self.select(self.selected.map_or(0, |i| i.saturating_sub(1)))
             }
+            // Tab — следующий эффект визуализатора. Не буква: в любой раскладке одна и та же
+            // клавиша и не отнимает у поиска ни одной первой буквы.
+            keyboard::Key::Named(Named::Tab) if self.panel == Panel::None && self.api.is_some() => {
+                self.update(Message::NextEffect)
+            }
             // Начал печатать в свёрнутом виде — открываем поиск с этой буквой.
             _ if self.panel == Panel::None && self.api.is_some() && !modifiers.command() => {
                 match text.filter(|t| t.chars().all(|c| !c.is_control())) {
@@ -1011,6 +1031,17 @@ impl App {
         Task::perform(bg::run(move || api.account()), move |r| {
             Message::Account(generation, r)
         })
+    }
+
+    /// Сменить эффект визуализатора и запомнить его. В файле меняем только это поле.
+    fn set_effect(&mut self, effect: EffectKind) {
+        self.effect = effect;
+        self.settings.effect = Some(effect.id().to_string());
+        if let Err(e) =
+            config::update_settings(&self.settings, |s| s.effect = Some(effect.id().to_string()))
+        {
+            log(&e);
+        }
     }
 
     /// Запомнить, где окно (если оно не свёрнуто и место изменилось). В файле меняем

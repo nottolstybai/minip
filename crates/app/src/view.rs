@@ -16,6 +16,7 @@ use crate::app::{App, LIST_ID, Message, Panel, Playback, Row, SEARCH_ID};
 use crate::look::{self, Look, MEDIUM, size};
 use crate::widgets::{Icon, IconPaint, Timeline};
 use minip_core::hotkey::{self, Action};
+use minip_core::visual::EffectKind;
 
 // Размеры. Высота окна считается из них же: иначе нижний ряд сплющивается,
 // если окно хоть на пиксель ниже содержимого.
@@ -205,6 +206,7 @@ fn player(app: &App) -> Element<'_, Message> {
     let timeline = Canvas::new(Timeline {
         player: app.player(),
         look,
+        effect: app.effect,
         // Скрытое окно не анимируем: на macOS перерисовки приходят и скрытому окну.
         live: app.state == Playback::Playing && app.visible,
         frozen: app.state == Playback::Paused,
@@ -361,10 +363,30 @@ fn settings(app: &App) -> Element<'_, Message> {
         ]
         .into(),
     };
-    container(column![hotkeys, Space::new().height(Length::Fill), account].spacing(8))
-        .padding([0, 2])
-        .height(DRAWER)
-        .into()
+    // Эффект визуализатора: выбранный подсвечен (переключать можно и кликом по
+    // визуализатору, и клавишей Tab).
+    let effects = row(EffectKind::ALL.into_iter().map(|e| {
+        let kind = if e == app.effect {
+            Pill::Active
+        } else {
+            Pill::Ghost
+        };
+        pill(look, None, e.label(), Some(Message::SetEffect(e)), kind)
+    }))
+    .spacing(6);
+    container(
+        column![
+            hotkeys,
+            Space::new().height(12),
+            effects,
+            Space::new().height(Length::Fill),
+            account
+        ]
+        .spacing(8),
+    )
+    .padding([0, 2])
+    .height(DRAWER)
+    .into()
 }
 
 /// Действие и его сочетание. Клик по сочетанию — записать новое.
