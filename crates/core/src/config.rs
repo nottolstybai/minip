@@ -132,6 +132,10 @@ pub struct Settings {
     /// Эффект визуализатора, [`EffectKind::id`]. Строка, а не перечисление: имя
     /// из будущей версии не должно ломать чтение остальных настроек.
     pub effect: Option<String>,
+    /// Громкость от 0 до 1; не задана — полная.
+    pub volume: Option<f32>,
+    /// Перемешивать «Мне нравится», плейлисты и результаты поиска.
+    pub shuffle: Option<bool>,
 }
 
 impl Settings {
@@ -170,6 +174,17 @@ impl Settings {
             .as_deref()
             .and_then(EffectKind::from_id)
             .unwrap_or_default()
+    }
+
+    /// Громкость от 0 до 1; не задана или испорчена при ручной правке — полная.
+    pub fn volume(&self) -> f32 {
+        self.volume
+            .filter(|v| v.is_finite())
+            .map_or(1.0, |v| v.clamp(0.0, 1.0))
+    }
+
+    pub fn shuffle(&self) -> bool {
+        self.shuffle.unwrap_or(false)
     }
 }
 
@@ -230,5 +245,15 @@ mod tests {
             s.conflict(Action::PlayPause, crate::hotkey::DEFAULT),
             Some(Action::ToggleWindow)
         );
+    }
+
+    #[test]
+    fn old_settings_files_read_with_full_volume_and_no_shuffle() {
+        let s: Settings = serde_json::from_str(r#"{ "effect": "bars" }"#).unwrap();
+        assert_eq!(s.volume(), 1.0);
+        assert!(!s.shuffle());
+        let s: Settings = serde_json::from_str(r#"{ "volume": 7.0, "shuffle": true }"#).unwrap();
+        assert_eq!(s.volume(), 1.0, "громче полной не бывает");
+        assert!(s.shuffle());
     }
 }

@@ -1,0 +1,150 @@
+//! Вход по коду устройства и аккаунт.
+
+use crate::Result;
+use crate::api::Api;
+use crate::auth::{DeviceCode, Poll};
+use crate::model::Account;
+use crate::{Error, ErrorKind};
+
+use super::{Audio, Changes, Controller, Job, Login, SLOW_DOWN, Timer};
+
+impl<A: Audio> Controller<A> {
+    pub(super) fn request_code(&mut self) {
+        self.login_seq += 1;
+        self.login = Login {
+            expired: self.login.expired,
+            ..Login::default()
+        };
+        self.job(Job::RequestCode {
+            seq: self.login_seq,
+        });
+        self.mark(Changes::LOGIN);
+    }
+
+    /// Ждём код и уже вошли — ответы с чужим номером не нужны.
+    fn login_stale(&self, seq: u64) -> bool {
+        seq != self.login_seq || self.api.is_some()
+    }
+
+    pub(super) fn code_ready(&mut self, seq: u64, res: Result<DeviceCode>) {
+        if self.login_stale(seq) {
+            return;
+        }
+        match res {
+            Ok(code) => {
+                self.after(code.expires_in, Timer::CodeExpired(seq));
+                self.after(code.interval, Timer::Poll(seq));
+                self.login.code = Some(code);
+                // В буфер обмена — только если окно видно: скрытое окно не должно
+                // подменять то, что человек скопировал в другой программе.
+                if self.visible {
+                    self.mark(Changes::CODE_ISSUED);
+                }
+            }
+            Err(e) => {
+                self.log(e);
+                self.login.failed = true;
+            }
+        }
+        self.mark(Changes::LOGIN);
+    }
+
+    pub(super) fn poll_due(&mut self, seq: u64) {
+        if self.login_stale(seq) {
+            return;
+        }
+        let Some(code) = &self.login.code else {
+            return;
+        };
+        // Окно со входом спрятали: не спрашиваем сервер и не берём новые коды.
+        // Новый код возьмём, когда окно покажут.
+        if !self.visible {
+            self.drop_code();
+            return;
+        }
+        let code = code.clone();
+        self.job(Job::Poll { seq, code });
+    }
+
+    pub(super) fn polled(&mut self, seq: u64, p: Poll) {
+        if self.login_stale(seq) {
+            return;
+        }
+        if !self.visible && !matches!(p, Poll::Done(_)) {
+            self.drop_code();
+            return;
+        }
+        match p {
+            Poll::SlowDown => {
+                if let Some(code) = &mut self.login.code {
+                    code.interval += SLOW_DOWN;
+                    let interval = code.interval;
+                    self.after(interval, Timer::Poll(seq));
+                }
+            }
+            Poll::Pending => {
+                if let Some(code) = &self.login.code {
+                    let interval = code.interval;
+                    self.after(interval, Timer::Poll(seq));
+                }
+            }
+            Poll::Done(token) => {
+                if let Err(e) = self.store.save_token(&token) {
+                    self.log(e);
+                }
+                self.api = Some(Api::new(token.access));
+                self.api_seq += 1;
+                self.login = Login::default();
+                self.mark(Changes::AUTH | Changes::LOGIN);
+                self.fetch_account();
+            }
+            Poll::Failed(msg) => {
+                self.log(Error::auth(format!("вход: {msg}")));
+                self.login.failed = true;
+                self.mark(Changes::LOGIN);
+            }
+        }
+    }
+
+    /// Код истёк, а его так и не ввели: молча берём новый.
+    pub(super) fn code_expired(&mut self, seq: u64) {
+        if self.login_stale(seq) || self.login.code.is_none() {
+            return;
+        }
+        if self.visible {
+            self.request_code();
+        } else {
+            self.drop_code();
+        }
+    }
+
+    fn drop_code(&mut self) {
+        self.login.code = None;
+        self.mark(Changes::LOGIN);
+    }
+
+    pub(super) fn fetch_account(&mut self) {
+        if let Some(api) = &self.api {
+            let job = Job::Account {
+                seq: self.api_seq,
+                api: api.clone(),
+            };
+            self.job(job);
+        }
+    }
+
+    pub(super) fn account_ready(&mut self, seq: u64, res: Result<Account>) {
+        if seq != self.api_seq || self.api.is_none() {
+            return;
+        }
+        match res {
+            Ok(account) => {
+                self.account = Some(account);
+                self.mark(Changes::ACCOUNT);
+            }
+            Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
+            // Без имени и Плюса плеер работает дальше: только в лог.
+            Err(e) => self.log(e),
+        }
+    }
+}

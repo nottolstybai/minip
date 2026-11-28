@@ -15,6 +15,7 @@ pub mod auth;
 pub mod brand;
 pub mod color;
 pub mod config;
+pub mod controller;
 pub mod cover;
 mod error;
 pub mod hotkey;

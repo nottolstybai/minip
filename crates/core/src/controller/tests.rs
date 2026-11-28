@@ -1,0 +1,938 @@
+//! Сценарии контроллера: без сети, звука и ожиданий. Работы не выполняются —
+//! тест сам подаёт их результаты; таймеры срабатывают, когда тест скажет.
+
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::*;
+use crate::api::WaveBatch;
+use crate::auth::Poll;
+use crate::media::MediaEvent;
+
+// ——— Подставки ———
+
+/// Что контроллер делал со звуком.
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    /// Трек, с какого места, на паузе ли.
+    Play(String, Duration, bool),
+    Stop,
+    Paused(bool),
+    Seek(Duration),
+    Analysis(bool),
+    Volume(f32),
+}
+
+/// Общее для всех поддельных устройств одного теста.
+#[derive(Default)]
+struct Deck {
+    calls: RefCell<Vec<Call>>,
+    position: Cell<Duration>,
+    /// Как пройдут следующие открытия устройства: false — не откроется.
+    opens: RefCell<VecDeque<bool>>,
+    opened: Cell<u32>,
+}
+
+struct Fake {
+    deck: Rc<Deck>,
+    ring: SampleRing,
+}
+
+impl Fake {
+    fn call(&self, c: Call) {
+        self.deck.calls.borrow_mut().push(c);
+    }
+}
+
+impl Audio for Fake {
+    /// Загруженный трек — просто его id.
+    type Track = String;
+
+    fn play(
+        &self,
+        track: String,
+        start: Start,
+        _on_end: impl FnOnce() + Send + 'static,
+    ) -> Result<()> {
+        self.deck.position.set(start.at);
+        self.call(Call::Play(track, start.at, start.paused));
+        Ok(())
+    }
+    fn stop(&self) {
+        self.call(Call::Stop);
+    }
+    fn set_paused(&self, paused: bool) {
+        self.call(Call::Paused(paused));
+    }
+    fn position(&self) -> Duration {
+        self.deck.position.get()
+    }
+    fn seek(&self, to: Duration) {
+        self.deck.position.set(to);
+        self.call(Call::Seek(to));
+    }
+    fn set_analysis(&self, on: bool) {
+        self.call(Call::Analysis(on));
+    }
+    fn set_volume(&self, level: f32) {
+        self.call(Call::Volume(level));
+    }
+    fn samples(&self) -> &SampleRing {
+        &self.ring
+    }
+}
+
+#[derive(Default)]
+struct Saved {
+    token: Option<String>,
+    cleared: u32,
+    playback: Option<(f32, bool)>,
+}
+
+struct MemStore(Rc<RefCell<Saved>>);
+
+impl Store for MemStore {
+    fn save_token(&mut self, token: &SavedToken) -> Result<()> {
+        self.0.borrow_mut().token = Some(token.access.clone());
+        Ok(())
+    }
+    fn clear_token(&mut self) {
+        let mut s = self.0.borrow_mut();
+        s.token = None;
+        s.cleared += 1;
+    }
+    fn save_playback(&mut self, volume: f32, shuffle: bool) -> Result<()> {
+        self.0.borrow_mut().playback = Some((volume, shuffle));
+        Ok(())
+    }
+}
+
+fn token() -> SavedToken {
+    SavedToken {
+        access: "токен".into(),
+        refresh: None,
+        expires_at: None,
+    }
+}
+
+fn track(id: &str) -> Track {
+    Track {
+        id: id.into(),
+        album_id: Some(format!("a{id}")),
+        title: format!("Трек {id}"),
+        version: None,
+        artists: vec!["Исполнитель".into()],
+        cover_uri: Some(format!("avatars.example/{id}/%%")),
+        duration_ms: 200_000,
+        available: true,
+    }
+}
+
+fn tracks(ids: &[&str]) -> Vec<Track> {
+    ids.iter().map(|id| track(id)).collect()
+}
+
+fn batch(session: &str, ids: &[&str]) -> WaveBatch {
+    WaveBatch {
+        session_id: session.into(),
+        batch_id: "b".into(),
+        tracks: tracks(ids),
+    }
+}
+
+fn code() -> DeviceCode {
+    DeviceCode {
+        device_code: "внутренний".into(),
+        user_code: "K7Q-4ZP".into(),
+        verification_url: "https://ya.ru/device".into(),
+        interval: Duration::from_secs(5),
+        expires_in: Duration::from_secs(300),
+    }
+}
+
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
+/// Контроллер с подставками и последней выдачей.
+struct Rig {
+    c: Controller<Fake>,
+    fx: Effects,
+    deck: Rc<Deck>,
+    saved: Rc<RefCell<Saved>>,
+    signals: Arc<Mutex<Vec<Signal>>>,
+}
+
+impl Rig {
+    /// Вошли, окно видно, устройство открывается.
+    fn new() -> Self {
+        Self::with(Some(token()), true, [])
+    }
+
+    fn with(
+        token: Option<SavedToken>,
+        visible: bool,
+        opens: impl IntoIterator<Item = bool>,
+    ) -> Self {
+        let deck = Rc::new(Deck::default());
+        deck.opens.borrow_mut().extend(opens);
+        let d = deck.clone();
+        let open = move |_lost: Lost| {
+            d.opened.set(d.opened.get() + 1);
+            if d.opens.borrow_mut().pop_front().unwrap_or(true) {
+                Ok(Fake {
+                    deck: d.clone(),
+                    ring: SampleRing::default(),
+                })
+            } else {
+                Err(Error::audio("нет устройства"))
+            }
+        };
+        let signals = Arc::new(Mutex::new(Vec::new()));
+        let s = signals.clone();
+        let saved = Rc::new(RefCell::new(Saved::default()));
+        let c = Controller::new(
+            Boot {
+                token,
+                volume: 0.8,
+                shuffle: false,
+                visible,
+                seed: 7,
+            },
+            Box::new(MemStore(saved.clone())),
+            open,
+            Arc::new(move |sig| s.lock().unwrap().push(sig)),
+        );
+        let mut rig = Self {
+            c,
+            fx: Effects::default(),
+            deck,
+            saved,
+            signals,
+        };
+        rig.flush();
+        rig
+    }
+
+    fn flush(&mut self) {
+        self.c.flush(&mut self.fx);
+    }
+
+    fn cmd(&mut self, c: Command) {
+        self.c.apply(Input::Cmd(c));
+        self.flush();
+    }
+
+    fn done(&mut self, d: Done<String>) {
+        self.c.apply(Input::Done(d));
+        self.flush();
+    }
+
+    fn fire(&mut self, t: Timer) {
+        self.c.apply(Input::Timer(t));
+        self.flush();
+    }
+
+    fn signal(&mut self, s: Signal) {
+        self.c.apply(Input::Signal(s));
+        self.flush();
+    }
+
+    /// Работа из последней выдачи, на которую указывает `f`.
+    fn job<R>(&self, f: impl Fn(&Job) -> Option<R>) -> R {
+        self.fx
+            .jobs
+            .iter()
+            .find_map(f)
+            .unwrap_or_else(|| panic!("нужной работы нет: {:?}", self.fx.jobs))
+    }
+
+    fn has_job(&self, f: impl Fn(&Job) -> bool) -> bool {
+        self.fx.jobs.iter().any(f)
+    }
+
+    fn has_timer(&self, t: Timer) -> Option<Duration> {
+        self.fx
+            .timers
+            .iter()
+            .find(|(_, x)| *x == t)
+            .map(|(d, _)| *d)
+    }
+
+    fn changed(&self, c: Changes) -> bool {
+        self.fx.changed.contains(c)
+    }
+
+    /// Звуковые вызовы с прошлого раза.
+    fn calls(&self) -> Vec<Call> {
+        self.deck.calls.take()
+    }
+
+    /// Загрузку трека из последней выдачи довести до игры.
+    fn load(&mut self) -> String {
+        let (ticket, id) = self.job(|j| match j {
+            Job::Load {
+                ticket, track_id, ..
+            } => Some((*ticket, track_id.clone())),
+            _ => None,
+        });
+        self.done(Done::Loaded(ticket, Ok(id.clone())));
+        id
+    }
+
+    fn ticket(&self) -> Ticket {
+        self.c.ticket
+    }
+
+    /// Запустить волну с этими треками и сыграть первый.
+    fn wave(&mut self, ids: &[&str]) {
+        self.cmd(Command::StartWave);
+        let seq = self.job(|j| match j {
+            Job::WaveStart { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        self.done(Done::WaveStarted(seq, Ok(batch("s1", ids))));
+        self.load();
+    }
+
+    /// Найти треки и получить ответ.
+    fn find(&mut self, query: &str, ids: &[&str]) {
+        self.cmd(Command::SetQuery(query.into()));
+        self.cmd(Command::SearchNow);
+        let seq = self.job(|j| match j {
+            Job::Search { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        self.done(Done::Searched(seq, Ok(tracks(ids))));
+    }
+
+    fn playing(&self) -> Option<String> {
+        self.c.current().map(|t| t.id.clone())
+    }
+}
+
+// ——— Вход ———
+
+#[test]
+fn boot_with_a_token_fetches_the_account_and_opens_the_device() {
+    let rig = Rig::new();
+    assert!(rig.c.signed_in());
+    assert!(rig.has_job(|j| matches!(j, Job::Account { .. })));
+    assert_eq!(rig.deck.opened.get(), 1);
+    assert_eq!(rig.calls(), [Call::Volume(0.8), Call::Analysis(true)]);
+    assert!(rig.changed(Changes::ALL), "первый раз рисуется всё");
+}
+
+#[test]
+fn boot_without_a_token_requests_a_code() {
+    let rig = Rig::with(None, true, []);
+    assert!(!rig.c.signed_in());
+    assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
+}
+
+#[test]
+fn a_code_schedules_polling_and_expiry() {
+    let mut rig = Rig::with(None, true, []);
+    rig.done(Done::Code(1, Ok(code())));
+    assert_eq!(rig.has_timer(Timer::Poll(1)), Some(secs(5)));
+    assert_eq!(rig.has_timer(Timer::CodeExpired(1)), Some(secs(300)));
+    assert!(
+        rig.changed(Changes::CODE_ISSUED),
+        "видно — можно в буфер обмена"
+    );
+    rig.fire(Timer::Poll(1));
+    assert!(rig.has_job(|j| matches!(j, Job::Poll { seq: 1, .. })));
+    rig.done(Done::Polled(1, Poll::Pending));
+    assert_eq!(rig.has_timer(Timer::Poll(1)), Some(secs(5)));
+    rig.done(Done::Polled(1, Poll::SlowDown));
+    assert_eq!(
+        rig.has_timer(Timer::Poll(1)),
+        Some(secs(10)),
+        "сервер просит реже"
+    );
+}
+
+#[test]
+fn an_expired_code_is_replaced_and_old_answers_are_dropped() {
+    let mut rig = Rig::with(None, true, []);
+    rig.done(Done::Code(1, Ok(code())));
+    rig.fire(Timer::CodeExpired(1));
+    assert!(rig.has_job(|j| matches!(j, Job::RequestCode { seq: 2 })));
+    rig.done(Done::Code(1, Ok(code())));
+    assert!(rig.fx.timers.is_empty(), "ответ на старый запрос не нужен");
+    rig.done(Done::Polled(1, Poll::Done(token())));
+    assert!(!rig.c.signed_in());
+}
+
+#[test]
+fn a_hidden_window_stops_polling_and_asks_for_a_code_when_shown() {
+    let mut rig = Rig::with(None, true, []);
+    rig.done(Done::Code(1, Ok(code())));
+    rig.cmd(Command::SetVisible(false));
+    rig.fire(Timer::Poll(1));
+    assert!(rig.fx.jobs.is_empty(), "скрытое окно сервер не спрашивает");
+    assert!(rig.c.login().code.is_none());
+    rig.cmd(Command::SetVisible(true));
+    assert!(rig.has_job(|j| matches!(j, Job::RequestCode { seq: 2 })));
+    rig.done(Done::Code(2, Ok(code())));
+    rig.cmd(Command::SetVisible(false));
+    rig.done(Done::Code(2, Ok(code())));
+    assert!(
+        !rig.changed(Changes::CODE_ISSUED),
+        "скрытое окно не трогает буфер обмена"
+    );
+}
+
+#[test]
+fn entering_the_code_saves_the_token_and_fetches_the_account() {
+    let mut rig = Rig::with(None, true, []);
+    rig.done(Done::Code(1, Ok(code())));
+    rig.done(Done::Polled(1, Poll::Done(token())));
+    assert!(rig.c.signed_in());
+    assert_eq!(rig.saved.borrow().token.as_deref(), Some("токен"));
+    let seq = rig.job(|j| match j {
+        Job::Account { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.done(Done::Account(
+        seq,
+        Ok(Account {
+            uid: "1".into(),
+            login: "me".into(),
+            name: "Я".into(),
+            has_plus: true,
+        }),
+    ));
+    assert_eq!(rig.c.account().unwrap().name, "Я");
+}
+
+#[test]
+fn an_expired_login_logs_out_and_asks_for_a_new_code() {
+    let mut rig = Rig::new();
+    let seq = rig.job(|j| match j {
+        Job::Account { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.wave(&["1", "2"]);
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    assert!(!rig.c.signed_in());
+    assert!(rig.c.login().expired);
+    assert_eq!(rig.saved.borrow().cleared, 1);
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    assert!(rig.c.current().is_none());
+    assert!(rig.c.media().is_none(), "медиапанель очищается");
+    assert!(rig.changed(Changes::MEDIA_TRACK));
+    assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
+}
+
+#[test]
+fn logout_keeps_volume_and_shuffle_and_a_hidden_window_asks_for_nothing() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::SetVolume(0.3));
+    rig.cmd(Command::ToggleShuffle);
+    rig.cmd(Command::SetVisible(false));
+    rig.cmd(Command::Logout);
+    assert!(!rig.c.login().expired, "вышел сам");
+    assert!(rig.fx.jobs.is_empty(), "скрытое окно код не просит");
+    assert_eq!(rig.c.volume(), 0.3);
+    assert!(rig.c.shuffle());
+}
+
+// ——— Воспроизведение ———
+
+#[test]
+fn the_wave_starts_and_plays_its_first_track() {
+    let mut rig = Rig::new();
+    rig.calls();
+    rig.cmd(Command::StartWave);
+    assert!(rig.c.wave_starting());
+    let seq = rig.job(|j| match j {
+        Job::WaveStart { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.done(Done::WaveStarted(seq, Ok(batch("s1", &["1", "2", "3"]))));
+    assert_eq!(rig.c.playback(), Playback::Loading);
+    assert!(
+        rig.changed(Changes::MEDIA_TRACK),
+        "медиапанель видит трек сразу"
+    );
+    assert!(rig.has_job(|j| matches!(j, Job::Cover { .. })));
+    rig.load();
+    assert_eq!(rig.c.playback(), Playback::Playing);
+    assert!(rig.changed(Changes::MEDIA_PLAYBACK));
+    assert_eq!(
+        rig.calls(),
+        [Call::Stop, Call::Play("1".into(), secs(0), false)]
+    );
+    let media = rig.c.media().unwrap();
+    assert_eq!(media.track.id, "1");
+    assert!(media.playing);
+}
+
+#[test]
+fn a_load_that_was_overtaken_never_plays() {
+    // В app.rs «вперёд» во время загрузки последнего трека уходил в тишину,
+    // а пришедшая загрузка всё равно запускала трек.
+    let mut rig = Rig::new();
+    rig.find("x", &["1", "2"]);
+    rig.cmd(Command::PlayResult(1));
+    let ticket = rig.ticket();
+    rig.cmd(Command::Next);
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    rig.calls();
+    rig.done(Done::Loaded(ticket, Ok("2".into())));
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    assert!(rig.calls().is_empty(), "ничего не заиграло");
+}
+
+#[test]
+fn toggle_pauses_and_resumes() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2"]);
+    rig.calls();
+    rig.cmd(Command::Toggle);
+    assert_eq!(rig.c.playback(), Playback::Paused);
+    rig.cmd(Command::Toggle);
+    assert_eq!(rig.c.playback(), Playback::Playing);
+    assert_eq!(rig.calls(), [Call::Paused(true), Call::Paused(false)]);
+    assert!(rig.changed(Changes::MEDIA_PLAYBACK));
+}
+
+#[test]
+fn toggle_from_silence_replays_the_track_or_starts_the_wave_once() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::Toggle);
+    assert!(rig.has_job(|j| matches!(j, Job::WaveStart { .. })));
+    rig.cmd(Command::Toggle);
+    assert!(
+        rig.fx.jobs.is_empty(),
+        "волна уже запускается: второй запрос не нужен"
+    );
+
+    let mut rig = Rig::new();
+    rig.find("x", &["1"]);
+    rig.cmd(Command::PlayResult(0));
+    rig.load();
+    rig.signal(Signal::Ended(rig.ticket()));
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    rig.cmd(Command::Toggle);
+    assert_eq!(rig.c.playback(), Playback::Loading);
+    assert_eq!(rig.load(), "1", "кончилась очередь — тот же трек снова");
+}
+
+#[test]
+fn media_play_and_pause_follow_the_state() {
+    let mut rig = Rig::new();
+    rig.wave(&["1"]);
+    rig.cmd(Command::Play);
+    assert_eq!(rig.c.playback(), Playback::Playing, "уже играет");
+    rig.cmd(MediaEvent::Pause.into());
+    assert_eq!(rig.c.playback(), Playback::Paused);
+    rig.cmd(Command::Pause);
+    assert_eq!(rig.c.playback(), Playback::Paused);
+    rig.cmd(MediaEvent::Play.into());
+    assert_eq!(rig.c.playback(), Playback::Playing);
+}
+
+#[test]
+fn the_end_of_a_track_plays_the_next_and_old_ends_change_nothing() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2", "3", "4"]);
+    let old = rig.ticket();
+    rig.signal(Signal::Ended(old));
+    assert_eq!(rig.load(), "2");
+    rig.signal(Signal::Ended(old));
+    assert_eq!(rig.playing().as_deref(), Some("2"));
+    assert_eq!(rig.c.playback(), Playback::Playing);
+}
+
+#[test]
+fn the_end_of_the_queue_keeps_the_track_in_the_media_panel_on_pause() {
+    let mut rig = Rig::new();
+    rig.find("x", &["1"]);
+    rig.cmd(Command::PlayResult(0));
+    rig.load();
+    rig.deck.position.set(secs(200));
+    rig.signal(Signal::Ended(rig.ticket()));
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    let media = rig.c.media().unwrap();
+    assert_eq!(media.track.id, "1");
+    assert!(!media.playing);
+    assert_eq!(
+        rig.c.position(),
+        secs(200),
+        "место остаётся, хотя плеер остановлен"
+    );
+}
+
+#[test]
+fn a_track_that_failed_to_load_says_so_and_the_next_plays() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2", "3", "4"]);
+    rig.signal(Signal::Ended(rig.ticket()));
+    let ticket = rig.ticket();
+    rig.done(Done::Loaded(ticket, Err(Error::server("нет файла"))));
+    assert_eq!(rig.c.notice(), Some(Notice::TrackFailed));
+    assert_eq!(rig.fx.log.len(), 1);
+    assert_eq!(rig.playing().as_deref(), Some("3"));
+    rig.load();
+    assert_eq!(rig.c.notice(), None, "заиграл — сообщение снято");
+}
+
+#[test]
+fn prev_restarts_after_three_seconds_and_reads_the_live_position() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2", "3", "4"]);
+    rig.signal(Signal::Ended(rig.ticket()));
+    rig.load();
+    // Окно скрыто: свою позицию интерфейс не обновляет, решает живая у плеера.
+    rig.cmd(Command::SetVisible(false));
+    rig.deck.position.set(secs(120));
+    rig.calls();
+    rig.cmd(Command::Prev);
+    assert_eq!(
+        rig.calls(),
+        [Call::Seek(secs(0))],
+        "дальше 3 с — в начало трека"
+    );
+    rig.deck.position.set(secs(1));
+    rig.cmd(Command::Prev);
+    assert_eq!(
+        rig.playing().as_deref(),
+        Some("1"),
+        "в первые секунды — прошлый трек"
+    );
+    rig.load();
+    rig.calls();
+    rig.cmd(Command::Prev);
+    assert_eq!(
+        rig.calls(),
+        [Call::Seek(secs(0))],
+        "у первого трека — он же сначала"
+    );
+    assert_eq!(rig.playing().as_deref(), Some("1"));
+}
+
+#[test]
+fn seeking_works_only_with_sound_and_is_reported() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::SeekTo(secs(10)));
+    assert!(rig.calls().iter().all(|c| !matches!(c, Call::Seek(_))));
+    rig.wave(&["1"]);
+    rig.cmd(Command::Toggle);
+    rig.calls();
+    rig.cmd(Command::SeekBy(30));
+    assert_eq!(rig.calls(), [Call::Seek(secs(30))]);
+    assert!(
+        rig.changed(Changes::PLAYBACK),
+        "на паузе часы не тикают — им надо сказать"
+    );
+    rig.cmd(Command::SeekBy(-60));
+    assert_eq!(rig.calls(), [Call::Seek(secs(0))]);
+    rig.cmd(Command::SeekTo(secs(999)));
+    assert_eq!(
+        rig.calls(),
+        [Call::Seek(secs(200))],
+        "не дальше конца трека"
+    );
+}
+
+#[test]
+fn only_the_current_track_gets_its_cover() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2", "3", "4"]);
+    let old = rig.ticket();
+    rig.signal(Signal::Ended(old));
+    let cover = Arc::new(Cover {
+        width: 1,
+        height: 1,
+        rgba: vec![0; 4],
+        palette: crate::cover::Palette {
+            accents: vec![[1, 2, 3]],
+            background: [0, 0, 0],
+        },
+    });
+    rig.done(Done::Cover(old, Ok(cover.clone())));
+    assert!(rig.c.cover().is_none());
+    rig.done(Done::Cover(rig.ticket(), Ok(cover)));
+    assert!(rig.c.cover().is_some());
+    assert!(rig.changed(Changes::COVER));
+}
+
+// ——— Волна и поиск ———
+
+#[test]
+fn the_wave_asks_for_more_two_tracks_before_the_end_once() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::StartWave);
+    let seq = rig.c.wave_seq;
+    rig.done(Done::WaveStarted(
+        seq,
+        Ok(batch("s1", &["1", "2", "3", "4", "5", "6"])),
+    ));
+    assert!(!rig.has_job(|j| matches!(j, Job::WaveMore { .. })));
+    rig.load();
+    for _ in 0..3 {
+        rig.signal(Signal::Ended(rig.ticket()));
+        assert!(
+            !rig.has_job(|j| matches!(j, Job::WaveMore { .. })),
+            "ещё рано"
+        );
+        rig.load();
+    }
+    // Заиграл пятый из шести: пора.
+    rig.signal(Signal::Ended(rig.ticket()));
+    let recent = rig.job(|j| match j {
+        Job::WaveMore {
+            session, recent, ..
+        } if session == "s1" => Some(recent.clone()),
+        _ => None,
+    });
+    assert_eq!(recent, ["2:a2", "3:a3", "4:a4", "5:a5", "6:a6"]);
+    rig.load();
+    rig.signal(Signal::Ended(rig.ticket()));
+    assert!(
+        !rig.has_job(|j| matches!(j, Job::WaveMore { .. })),
+        "пакет уже запрошен"
+    );
+    assert!(rig.c.has_next());
+}
+
+#[test]
+fn a_waiting_wave_continues_when_the_next_batch_arrives() {
+    let mut rig = Rig::new();
+    rig.wave(&["1"]);
+    let seq = rig.c.wave_seq;
+    rig.signal(Signal::Ended(rig.ticket()));
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    rig.done(Done::WaveMore(seq, Ok(batch("s1", &["2", "3"]))));
+    assert_eq!(rig.playing().as_deref(), Some("2"));
+    assert_eq!(rig.load(), "2");
+}
+
+#[test]
+fn an_answer_for_an_old_wave_does_not_touch_the_new_one() {
+    let mut rig = Rig::new();
+    rig.wave(&["1"]);
+    let old = rig.c.wave_seq;
+    rig.wave(&["7", "8"]);
+    rig.done(Done::WaveMore(old, Err(Error::server("старая"))));
+    assert!(rig.fx.log.is_empty(), "ответ старой волны отброшен целиком");
+    rig.done(Done::WaveMore(old, Ok(batch("s1", &["2"]))));
+    assert_eq!(rig.c.queue().len(), 2);
+}
+
+#[test]
+fn search_waits_for_a_pause_in_typing() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::SetQuery("ки".into()));
+    let first = rig.c.search_seq;
+    assert_eq!(
+        rig.has_timer(Timer::Debounce(first)),
+        Some(Duration::from_millis(300))
+    );
+    rig.cmd(Command::SetQuery("кино".into()));
+    rig.fire(Timer::Debounce(first));
+    assert!(rig.fx.jobs.is_empty(), "печатают дальше — не ищем");
+    rig.fire(Timer::Debounce(rig.c.search_seq));
+    let query = rig.job(|j| match j {
+        Job::Search { query, .. } => Some(query.clone()),
+        _ => None,
+    });
+    assert_eq!(query, "кино");
+    assert!(rig.c.search().searching);
+}
+
+#[test]
+fn search_results_drop_unavailable_tracks_and_stale_answers() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::SetQuery("x".into()));
+    rig.cmd(Command::SearchNow);
+    let old = rig.c.search_seq;
+    rig.cmd(Command::SearchNow);
+    rig.done(Done::Searched(old, Ok(tracks(&["9"]))));
+    assert!(rig.c.search().results.is_empty(), "ответ на прошлый поиск");
+    let mut found = tracks(&["1", "2", "3"]);
+    found[1].available = false;
+    rig.done(Done::Searched(rig.c.search_seq, Ok(found)));
+    let ids: Vec<_> = rig
+        .c
+        .search()
+        .results
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert_eq!(ids, ["1", "3"]);
+    rig.cmd(Command::SetQuery("  ".into()));
+    rig.fire(Timer::Debounce(rig.c.search_seq));
+    assert!(rig.c.search().results.is_empty(), "пустой запрос очищает");
+    assert!(rig.fx.jobs.is_empty());
+}
+
+#[test]
+fn playing_a_result_replaces_the_queue_and_cancels_a_starting_wave() {
+    let mut rig = Rig::new();
+    rig.find("x", &["1", "2", "3"]);
+    rig.cmd(Command::StartWave);
+    let wave = rig.c.wave_seq;
+    rig.cmd(Command::PlayResult(1));
+    assert!(!rig.c.wave_starting());
+    assert_eq!(rig.load(), "2");
+    rig.done(Done::WaveStarted(wave, Ok(batch("s1", &["7"]))));
+    assert_eq!(
+        rig.playing().as_deref(),
+        Some("2"),
+        "волна опоздала и не нужна"
+    );
+    assert_eq!(rig.c.playback(), Playback::Playing);
+    assert_eq!(
+        rig.c.queue().source(),
+        Some(&Source::Search { query: "x".into() })
+    );
+}
+
+// ——— Устройство, громкость, перемешивание ———
+
+#[test]
+fn a_lost_device_resumes_the_track_at_the_same_place_and_state() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2"]);
+    rig.cmd(Command::Toggle);
+    rig.deck.position.set(secs(42));
+    let device = rig.c.device_seq;
+    rig.calls();
+    rig.signal(Signal::DeviceLost(device));
+    assert_eq!(rig.deck.opened.get(), 2);
+    assert!(
+        rig.changed(Changes::DEVICE),
+        "визуализатору — новое кольцо семплов"
+    );
+    assert_eq!(rig.c.playback(), Playback::Loading);
+    assert_eq!(rig.c.position(), secs(42));
+    rig.load();
+    assert_eq!(rig.c.playback(), Playback::Paused);
+    assert!(
+        rig.calls()
+            .contains(&Call::Play("1".into(), secs(42), true))
+    );
+}
+
+#[test]
+fn a_reopened_device_gets_the_volume_and_the_analysis_back() {
+    let mut rig = Rig::new();
+    rig.cmd(Command::SetVolume(0.4));
+    rig.cmd(Command::SetVisible(false));
+    rig.calls();
+    rig.signal(Signal::DeviceLost(rig.c.device_seq));
+    assert_eq!(rig.calls(), [Call::Volume(0.4), Call::Analysis(false)]);
+}
+
+#[test]
+fn a_device_that_will_not_open_is_retried_five_times_then_silence() {
+    // Попытки есть и до первого трека: в app.rs их счётчик начинался с нуля.
+    let mut rig = Rig::with(
+        Some(token()),
+        true,
+        [true, false, false, false, false, false, false],
+    );
+    rig.wave(&["1"]);
+    rig.deck.position.set(secs(10));
+    rig.signal(Signal::DeviceLost(rig.c.device_seq));
+    for _ in 0..5 {
+        let seq = rig.c.device_seq;
+        assert_eq!(rig.has_timer(Timer::DeviceRetry(seq)), Some(secs(2)));
+        assert_eq!(rig.c.position(), secs(10), "место помним все попытки");
+        rig.fire(Timer::DeviceRetry(seq));
+    }
+    assert!(rig.fx.timers.is_empty(), "попытки кончились");
+    assert_eq!(rig.c.playback(), Playback::Idle);
+    assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Audio)));
+}
+
+#[test]
+fn an_old_device_loss_changes_nothing() {
+    let mut rig = Rig::new();
+    let old = rig.c.device_seq;
+    rig.signal(Signal::DeviceLost(old));
+    rig.signal(Signal::DeviceLost(old));
+    assert_eq!(rig.deck.opened.get(), 2);
+}
+
+#[test]
+fn volume_is_clamped_applied_and_saved_after_a_pause() {
+    let mut rig = Rig::new();
+    rig.calls();
+    rig.cmd(Command::VolumeBy(0.5));
+    assert_eq!(rig.c.volume(), 1.0);
+    assert_eq!(rig.calls(), [Call::Volume(1.0)]);
+    let first = rig.c.settings_seq;
+    rig.cmd(Command::SetVolume(0.25));
+    rig.fire(Timer::SaveSettings(first));
+    assert!(
+        rig.saved.borrow().playback.is_none(),
+        "крутят дальше — не пишем"
+    );
+    rig.fire(Timer::SaveSettings(rig.c.settings_seq));
+    assert_eq!(rig.saved.borrow().playback, Some((0.25, false)));
+    rig.cmd(Command::SetVolume(f32::NAN));
+    assert_eq!(rig.c.volume(), 0.25);
+}
+
+#[test]
+fn shuffle_keeps_the_track_playing_and_off_restores_the_order() {
+    let mut rig = Rig::new();
+    rig.find("x", &["1", "2", "3", "4", "5", "6", "7", "8"]);
+    rig.cmd(Command::PlayResult(2));
+    rig.load();
+    rig.calls();
+    rig.cmd(Command::ToggleShuffle);
+    assert!(rig.c.shuffle());
+    assert_eq!(rig.playing().as_deref(), Some("3"));
+    assert!(rig.calls().is_empty(), "трек не прерывается");
+    let order: Vec<_> = rig.c.queue().in_order().map(|t| t.id.clone()).collect();
+    assert_ne!(order, ["3", "1", "2", "4", "5", "6", "7", "8"]);
+    rig.cmd(Command::ToggleShuffle);
+    let order: Vec<_> = rig.c.queue().in_order().map(|t| t.id.clone()).collect();
+    assert_eq!(order, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+    assert_eq!(rig.c.queue().pos(), Some(2));
+}
+
+#[test]
+fn the_wave_is_not_shuffled() {
+    let mut rig = Rig::new();
+    assert!(
+        rig.c.can_shuffle(),
+        "пока ничего не играет, флаг можно поставить заранее"
+    );
+    rig.wave(&["1", "2", "3"]);
+    assert!(
+        !rig.c.can_shuffle(),
+        "интерфейс должен знать заранее, чтобы объяснить"
+    );
+    rig.cmd(Command::ToggleShuffle);
+    assert!(!rig.c.shuffle(), "волна подбирается сама");
+    assert!(!rig.changed(Changes::SHUFFLE));
+    rig.find("x", &["4", "5"]);
+    rig.cmd(Command::PlayResult(0));
+    assert!(rig.c.can_shuffle(), "после поиска — снова можно");
+}
+
+#[test]
+fn a_hidden_window_turns_the_spectrum_off() {
+    let mut rig = Rig::new();
+    rig.calls();
+    rig.cmd(Command::SetVisible(false));
+    rig.cmd(Command::SetVisible(true));
+    assert_eq!(rig.calls(), [Call::Analysis(false), Call::Analysis(true)]);
+}
+
+#[test]
+fn the_end_signal_reaches_the_sink() {
+    // Настоящий плеер зовёт on_end из потока звука: контроллер отдаёт его приёмнику.
+    let rig = Rig::new();
+    (rig.c.sink)(Signal::Ended(Ticket(9)));
+    assert_eq!(*rig.signals.lock().unwrap(), [Signal::Ended(Ticket(9))]);
+}
