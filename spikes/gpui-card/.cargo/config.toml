@@ -1,0 +1,3 @@
+# Сборка — в общую папку target в корне репозитория (она уже в .gitignore).
+[build]
+target-dir = "../../target/spike"
