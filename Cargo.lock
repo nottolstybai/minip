@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "minip"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embed-resource",
  "iced",
@@ -1724,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "minip-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "block2 0.6.2",
