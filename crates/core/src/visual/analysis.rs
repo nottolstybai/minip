@@ -1,15 +1,18 @@
 //! Разбор звука для визуализатора: раз в кадр, один на все эффекты.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::beat::Beat;
 use super::spectrum::Spectrum;
 use super::wave::{POINTS, Trigger};
 use crate::audio::{Read, SampleRing};
 
-/// Самый длинный шаг по времени: после паузы или скрытого окна анимация продолжается
-/// с того же места, а не прыгает на весь пропущенный кусок.
+/// Промежуток длиннее этого — кадры стояли (пауза, скрытое окно): анимация
+/// продолжается с того же места, а не прыгает на пропущенный кусок.
 const MAX_DT: f32 = 0.1;
+/// После такого перерыва звук приходит не сразу: столько времени отсутствие свежих
+/// семплов не считаем тишиной, иначе осциллограмма на миг схлопнется.
+const RESUME_GRACE: Duration = Duration::from_millis(100);
 /// Осциллограмма тянется к новой форме за столько секунд: остаётся лёгкий след,
 /// как у люминофора, и форма не дёргается, когда звук резко меняется.
 const WAVE_LAG: f32 = 0.03;
@@ -33,6 +36,8 @@ pub struct Analysis {
     /// Сколько семплов было записано в кольцо при прошлом чтении.
     seen: u64,
     last: Option<Instant>,
+    /// Когда кадры пошли снова после перерыва.
+    resumed: Option<Instant>,
     spectrum: Spectrum,
     beat: Beat,
     trigger: Trigger,
@@ -51,6 +56,7 @@ impl Analysis {
             recent: Box::new([0.0; SampleRing::LEN]),
             seen: 0,
             last: None,
+            resumed: None,
             spectrum: Spectrum::new(bars),
             beat: Beat::default(),
             trigger: Trigger::default(),
@@ -66,16 +72,26 @@ impl Analysis {
     /// любой частоте кадров всё двигается одинаково. Возвращает секунды с прошлого
     /// кадра — на столько же должны сдвинуться эффекты.
     pub fn update(&mut self, ring: Option<&SampleRing>, now: Instant) -> f32 {
-        let dt = self
+        let gap = self
             .last
-            .map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32())
-            .min(MAX_DT);
+            .map(|t| now.saturating_duration_since(t).as_secs_f32());
         self.last = Some(now);
+        let dt = match gap {
+            Some(gap) if gap <= MAX_DT => gap,
+            _ => {
+                self.resumed = Some(now);
+                0.0
+            }
+        };
+        let waking = self
+            .resumed
+            .is_some_and(|t| now.saturating_duration_since(t) < RESUME_GRACE);
 
         let read = ring.map_or(Read::Stale, |r| {
             r.read(&mut self.seen, now, &mut self.recent)
         });
         match read {
+            Read::Stale if waking => {}
             Read::Stale => {
                 self.spectrum.silence();
                 self.wave_target.fill(0.0);
@@ -92,22 +108,16 @@ impl Analysis {
 
         self.spectrum.smooth(dt);
         self.beat.update(self.spectrum.bass(), dt);
-        let k = 1.0 - (-dt / WAVE_LAG).exp();
+        let k = ease(dt, WAVE_LAG);
         for (w, &t) in self.wave.iter_mut().zip(&self.wave_target) {
-            *w += (t - *w) * k;
-            if (t - *w).abs() < EPS {
-                *w = t;
-            }
+            approach(w, t, k);
         }
         let lag = if self.loudness > self.level {
             LEVEL_ATTACK
         } else {
             LEVEL_RELEASE
         };
-        self.level += (self.loudness - self.level) * (1.0 - (-dt / lag).exp());
-        if (self.loudness - self.level).abs() < EPS {
-            self.level = self.loudness;
-        }
+        approach(&mut self.level, self.loudness, ease(dt, lag));
         dt
     }
 
@@ -138,6 +148,19 @@ impl Analysis {
     }
 }
 
+/// Какую долю пути к цели проходит за `dt` секунд величина с запаздыванием `lag`.
+fn ease(dt: f32, lag: f32) -> f32 {
+    1.0 - (-dt / lag).exp()
+}
+
+/// Шаг к цели на долю `k`; у самой цели — ровно в неё.
+fn approach(value: &mut f32, target: f32, k: f32) {
+    *value += (target - *value) * k;
+    if (target - *value).abs() < EPS {
+        *value = target;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::visual::testing::{RATE, Rig, kicks, noise};
@@ -160,6 +183,27 @@ mod tests {
         }
         assert_eq!(peak(&rig), 0.0);
         assert!(rig.analysis.silent());
+    }
+
+    #[test]
+    fn after_a_pause_the_picture_resumes_where_it_stopped() {
+        let peak = |v: &[f32]| v.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+        let mut rig = Rig::new();
+        for _ in 0..10 {
+            rig.play(tone);
+        }
+        let (wave, bars) = (peak(rig.analysis.wave()), peak(rig.analysis.bars()));
+        // Две секунды кадров не было (пауза), и в первые кадры после неё звук ещё не
+        // дошёл: картинка продолжается, а не схлопывается.
+        rig.skip(std::time::Duration::from_secs(2));
+        for _ in 0..5 {
+            rig.quiet();
+        }
+        assert!(
+            peak(rig.analysis.wave()) > 0.9 * wave,
+            "осциллограмма схлопнулась"
+        );
+        assert!(peak(rig.analysis.bars()) > 0.9 * bars, "полоски упали");
     }
 
     /// Когда (в секундах от начала) найдутся удары за `frames` кадров сигнала и какая

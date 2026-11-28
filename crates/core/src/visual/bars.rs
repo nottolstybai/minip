@@ -1,13 +1,9 @@
 //! Полоски спектра снизу вверх и гребёнка покоя под ними.
 
-use super::{Analysis, Effect, Scene};
+use super::{Analysis, DIM, Effect, REST, Scene};
 
 /// Зазор между полосками.
 const GAP: f32 = 4.0;
-/// Высота «точки покоя»: гребёнка видна, даже когда звука нет.
-pub(crate) const REST: f32 = 2.0;
-/// Непрозрачность гребёнки покоя и всего, что застыло на паузе.
-pub(crate) const DIM: f32 = 0.35;
 
 pub(crate) struct Bars;
 

@@ -311,7 +311,9 @@ impl canvas::Program<Message> for Timeline<'_> {
                         style: self.gradient(w, 0.0, alpha).into(),
                         width,
                         line_cap: LineCap::Round,
-                        line_join: LineJoin::Round,
+                        // Срез, а не скругление: tiny-skia строит контур линии заново каждый
+                        // кадр, и дуга на каждом из 127 стыков — заметная доля кадра.
+                        line_join: LineJoin::Bevel,
                         ..Stroke::default()
                     },
                 ),
@@ -376,10 +378,7 @@ impl canvas::Program<Message> for Timeline<'_> {
 fn trace(p: &mut canvas::path::Builder, scene: &Scene, shape: &Shape) {
     match shape {
         Shape::Rect { x, y, w, h, radius } => {
-            // Радиус не больше половины стороны: у низкой полоски дуги скруглений иначе
-            // наезжают друг на друга, и путь выбрасывает точку над ней.
-            let r = radius.min(*w / 2.0).min(*h / 2.0);
-            p.rounded_rectangle(Point::new(*x, *y), Size::new(*w, *h), r.into());
+            p.rounded_rectangle(Point::new(*x, *y), Size::new(*w, *h), (*radius).into());
         }
         Shape::Line { points } => {
             let mut points = scene.points(points).iter();

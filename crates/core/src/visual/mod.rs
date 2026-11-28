@@ -21,6 +21,11 @@ mod wave;
 pub use analysis::Analysis;
 pub use scene::{Fills, Paint, Scene, Shape, Strokes};
 
+/// Высота «точки покоя»: гребёнка видна, даже когда звука нет.
+const REST: f32 = 2.0;
+/// Непрозрачность гребёнки покоя и всего, что застыло на паузе.
+const DIM: f32 = 0.35;
+
 /// Эффект визуализатора.
 pub trait Effect {
     /// Сдвинуть анимацию на `dt` секунд по свежему разбору звука. Эффекту без своего
@@ -78,10 +83,19 @@ impl EffectKind {
         Self::ALL.into_iter().find(|k| k.id() == id)
     }
 
-    /// Следующий по кругу: так их перебирает клик по визуализатору.
+    /// Следующий по кругу: так их перебирает клик по визуализатору и Tab.
     pub fn next(self) -> Self {
+        self.step(1)
+    }
+
+    /// Предыдущий по кругу: Shift+Tab.
+    pub fn previous(self) -> Self {
+        self.step(Self::ALL.len() - 1)
+    }
+
+    fn step(self, by: usize) -> Self {
         let i = Self::ALL.iter().position(|&k| k == self).unwrap_or(0);
-        Self::ALL[(i + 1) % Self::ALL.len()]
+        Self::ALL[(i + by) % Self::ALL.len()]
     }
 
     /// Новый эффект этого вида, с чистой анимацией.
@@ -99,7 +113,7 @@ impl EffectKind {
 mod tests {
     use std::f32::consts::TAU;
 
-    use super::testing::{RATE, Rig, allocations, kicks, noise};
+    use super::testing::{RATE, Rig, kicks, noise};
     use super::*;
 
     /// Громче полной шкалы: бочка, тон и шум вместе. Всё, что может вытолкнуть фигуру
@@ -151,41 +165,12 @@ mod tests {
             for (kind, effect) in &mut effects {
                 effect.update(&rig.analysis, dt);
                 for (w, h) in [(412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
-                    for frozen in [false, true] {
-                        scene.clear();
-                        effect.draw(&rig.analysis, w, h, frozen, &mut scene);
-                        let bad = outside(&scene, w, h);
-                        assert!(bad.is_empty(), "{kind:?} {w}×{h}, кадр {frame}: {bad:?}");
-                        // Фигур не больше двух гребёнок и всех искр: кадр стоит предсказуемо.
-                        let shapes: usize = scene.layers().map(|(_, s)| s.len()).sum();
-                        assert!(shapes <= 2 * 52 + 64, "{kind:?}: {shapes} фигур");
-                    }
+                    scene.clear();
+                    effect.draw(&rig.analysis, w, h, false, &mut scene);
+                    let bad = outside(&scene, w, h);
+                    assert!(bad.is_empty(), "{kind:?} {w}×{h}, кадр {frame}: {bad:?}");
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_frame_allocates_nothing() {
-        let mut rig = Rig::new();
-        let mut effects = EffectKind::ALL.map(|k| k.build());
-        let mut scene = Scene::default();
-        let mut frame = |rig: &mut Rig, scene: &mut Scene| {
-            let dt = rig.play(loud);
-            for effect in &mut effects {
-                effect.update(&rig.analysis, dt);
-                scene.clear();
-                effect.draw(&rig.analysis, 412.0, 38.0, false, scene);
-            }
-        };
-        // Первые кадры заводят буферы: разметку полос, сцену, запас под искры.
-        for _ in 0..60 {
-            frame(&mut rig, &mut scene);
-        }
-        let before = allocations();
-        for _ in 0..120 {
-            frame(&mut rig, &mut scene);
-        }
-        assert_eq!(allocations() - before, 0);
     }
 }

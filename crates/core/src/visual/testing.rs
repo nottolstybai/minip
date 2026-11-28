@@ -1,8 +1,5 @@
-//! Звук для тестов визуализатора: кадры с подменными часами, синтетические сигналы
-//! и счётчик выделений памяти.
+//! Звук для тестов визуализатора: кадры с подменными часами и синтетические сигналы.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
 
@@ -48,6 +45,11 @@ impl Rig {
         self.analysis.update(Some(&self.ring), self.now)
     }
 
+    /// Кадров не было `d` (пауза, скрытое окно).
+    pub(crate) fn skip(&mut self, d: Duration) {
+        self.now += d;
+    }
+
     /// Кадр без новых семплов: пауза, загрузка, конец трека.
     pub(crate) fn quiet(&mut self) -> f32 {
         self.now += FRAME;
@@ -77,34 +79,4 @@ pub(crate) fn noise(t: usize) -> f32 {
     x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
     x ^= x >> 29;
     (x >> 40) as f32 / (1u64 << 23) as f32 - 1.0
-}
-
-thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-
-/// Распределитель для тестов: считает выделения памяти в своём потоке. Тесты идут
-/// параллельно, и чужие выделения в счёт не попадают.
-struct Counting;
-
-// SAFETY: всё выделяет и освобождает System, здесь только счёт.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = ALLOCATIONS.try_with(|n| n.set(n.get() + 1));
-        // SAFETY: те же условия, что у вызывающего.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: память выделена System с тем же layout.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static COUNTING: Counting = Counting;
-
-/// Сколько раз этот поток выделял память.
-pub(crate) fn allocations() -> usize {
-    ALLOCATIONS.with(Cell::get)
 }

@@ -1,7 +1,6 @@
 //! Осциллограф: сама звуковая волна, линией в цветах обложки.
 
-use super::bars::{DIM, REST};
-use super::{Analysis, Effect, Scene};
+use super::{Analysis, DIM, Effect, REST, Scene};
 
 /// Толщина линии волны: как у гребёнки покоя.
 const WIDTH: f32 = 2.0;

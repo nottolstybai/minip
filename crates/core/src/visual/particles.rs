@@ -1,7 +1,7 @@
 //! Искры: полоски, а на ударах баса с их верхушек взлетают искры.
 
-use super::bars::{self, DIM, Grow};
-use super::{Analysis, Effect, Scene};
+use super::bars::{self, Grow};
+use super::{Analysis, DIM, Effect, Scene};
 
 /// Больше искр сразу не бывает: так кадр стоит предсказуемо, сколько ни стучи.
 /// При 120 ударах в минуту их живёт не больше двух десятков.

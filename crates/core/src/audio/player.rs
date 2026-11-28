@@ -696,6 +696,36 @@ mod tests {
     }
 
     #[test]
+    fn the_audio_callback_never_touches_the_heap() {
+        use crate::testing::heap_calls;
+        // Весь путь колбэка: игра с разбором звука, пауза, перемотка, конец трека
+        // и тишина после него. Декодер выделяет память, поэтому считаем только выход.
+        let mut rig = Rig::with(2, 6000, 4096, true);
+        let mut calls = 0;
+        let mut pull = |rig: &mut Rig, n: usize| {
+            let before = heap_calls();
+            for _ in 0..n {
+                rig.out.next();
+            }
+            calls += heap_calls() - before;
+        };
+        rig.decode();
+        pull(&mut rig, 1024);
+        rig.ctrl.paused.store(true, Relaxed);
+        pull(&mut rig, 64);
+        rig.ctrl.paused.store(false, Relaxed);
+        rig.ctrl.seek.store(100, Release);
+        rig.decode();
+        pull(&mut rig, 64);
+        while !rig.ctrl.ended.load(Acquire) {
+            rig.decode();
+            pull(&mut rig, 512);
+        }
+        pull(&mut rig, 64);
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
     fn spectrum_comes_back_after_the_ring_was_busy() {
         let mut rig = Rig::with(2, 40_000, 4096, true);
         let shared = rig.out.shared.clone();

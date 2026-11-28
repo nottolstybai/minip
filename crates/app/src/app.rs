@@ -213,7 +213,7 @@ pub enum Message {
     Next,
     Prev,
     Seek(f32),
-    /// Следующий эффект визуализатора: клик по нему или клавиша V.
+    /// Следующий эффект визуализатора: клик по нему или Tab.
     NextEffect,
     SetEffect(EffectKind),
 }
@@ -886,10 +886,14 @@ impl App {
             keyboard::Key::Named(Named::ArrowUp) if expanded && !self.results.is_empty() => {
                 self.select(self.selected.map_or(0, |i| i.saturating_sub(1)))
             }
-            // Tab — следующий эффект визуализатора. Не буква: в любой раскладке одна и та же
-            // клавиша и не отнимает у поиска ни одной первой буквы.
+            // Tab — следующий эффект визуализатора, Shift+Tab — предыдущий. Не буква: в
+            // любой раскладке одна и та же клавиша и не отнимает у поиска первую букву.
             keyboard::Key::Named(Named::Tab) if self.panel == Panel::None && self.api.is_some() => {
-                self.update(Message::NextEffect)
+                if modifiers.shift() {
+                    self.update(Message::SetEffect(self.effect.previous()))
+                } else {
+                    self.update(Message::NextEffect)
+                }
             }
             // Начал печатать в свёрнутом виде — открываем поиск с этой буквой.
             _ if self.panel == Panel::None && self.api.is_some() && !modifiers.command() => {
@@ -1035,6 +1039,9 @@ impl App {
 
     /// Сменить эффект визуализатора и запомнить его. В файле меняем только это поле.
     fn set_effect(&mut self, effect: EffectKind) {
+        if effect == self.effect {
+            return;
+        }
         self.effect = effect;
         self.settings.effect = Some(effect.id().to_string());
         if let Err(e) =
