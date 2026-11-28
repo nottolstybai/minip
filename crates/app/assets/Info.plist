@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- minip.app на macOS (scripts/macos-app.sh подставляет версию вместо @VERSION@). -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>minip</string>
+	<key>CFBundleDisplayName</key>
+	<string>minip</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.nottolstybai.minip</string>
+	<key>CFBundleExecutable</key>
+	<string>minip</string>
+	<key>CFBundleIconFile</key>
+	<string>minip</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>ru</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.music</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>11.0</string>
+	<!-- Без значка в Dock и в ⌘Tab с первой секунды: плеер живёт в строке меню. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>
