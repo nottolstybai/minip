@@ -80,8 +80,11 @@ pub fn root(app: &App) -> Element<'_, Message> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            // Углы скругляет система (Windows 11) или слой окна (macOS, см. sys::style_window).
-            background: Some(look.bg.into()),
+            // Фона у панели нет: это цвет окна (main.rs), им iced заливает каждую
+            // перерисовываемую область. Своя заливка во всё окно на каждом кадре
+            // визуализатора растеризовалась бы целиком, через маску обрезки, — треть
+            // процессора открытого окна. Углы скругляет система (Windows 11) или слой
+            // окна (macOS, см. sys::style_window).
             text_color: Some(look.text),
             ..Default::default()
         });
