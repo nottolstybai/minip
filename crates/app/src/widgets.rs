@@ -1,11 +1,12 @@
-//! Свои виджеты на canvas: иконки и спектр со шкалой трека.
+//! Свои виджеты на canvas: иконки и визуализатор со шкалой трека.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-use iced::widget::canvas::{self, Frame, Geometry, LineCap, Path, Stroke, gradient};
+use iced::widget::canvas::{self, Frame, Geometry, LineCap, LineJoin, Path, Stroke, gradient};
 use iced::{Color, Point, Rectangle, Renderer, Size, Theme, mouse, window};
-use yminip_core::audio::{Player, Spectrum};
+use yminip_core::audio::Player;
+use yminip_core::visual::{Analysis, Effect, EffectKind, Paint, Scene, Shape};
 
 use crate::app::{BARS, Message};
 use crate::look::Look;
@@ -117,19 +118,22 @@ pub struct IconState {
     color: Cell<Option<Color>>,
 }
 
-/// Спектр и под ним шкала трека. Полоски всегда в цветах обложки, сыгранную часть
-/// показывает линия под ними. Клик в любом месте перематывает.
+/// Визуализатор и под ним шкала трека. Визуализатор рисует текущий эффект в цветах
+/// обложки, сыгранную часть показывает линия под ним. Клик по визуализатору
+/// переключает эффект, клик по шкале перематывает.
 ///
-/// Пока звук идёт, виджет анимирует себя сам: на каждой перерисовке берёт спектр и
+/// Пока звук идёт, виджет анимирует себя сам: на каждой перерисовке берёт семплы и
 /// позицию прямо у плеера и заказывает следующую через 1/60 секунды. Сообщений
 /// приложению при этом нет, поэтому окно не пересобирается и не раскладывается
 /// заново 60 раз в секунду — только рисуется, и то лишь эта полоса.
 pub struct Timeline<'a> {
     pub player: Option<&'a Player>,
     pub look: &'a Look,
-    /// Звук идёт: полоски живые, позиция — от плеера на каждом кадре.
+    /// Какой эффект рисовать.
+    pub effect: EffectKind,
+    /// Звук идёт: визуализатор живой, позиция — от плеера на каждом кадре.
     pub live: bool,
-    /// Пауза: полоски застыли и приглушены.
+    /// Пауза: визуализатор застыл и приглушён.
     pub frozen: bool,
     /// Позиция, когда звук не идёт (пауза, конец очереди).
     pub position: Duration,
@@ -139,8 +143,13 @@ pub struct Timeline<'a> {
 
 /// Состояние виджета между кадрами.
 pub struct TimelineState {
-    spectrum: Spectrum,
-    bars: [f32; BARS],
+    analysis: Analysis,
+    /// Эффект и какого он вида: вид сменили — эффект собирается заново.
+    kind: EffectKind,
+    effect: Box<dyn Effect>,
+    /// Фигуры кадра. Буфер переживает кадры, чтобы не выделять память на каждом;
+    /// RefCell — потому что iced рисует по неизменяемому состоянию.
+    scene: RefCell<Scene>,
     /// Позиция с прошлого кадра, пока звук идёт.
     position: Option<Duration>,
     /// Где курсор, 0..1, если он над шкалой.
@@ -149,9 +158,12 @@ pub struct TimelineState {
 
 impl Default for TimelineState {
     fn default() -> Self {
+        let kind = EffectKind::default();
         Self {
-            spectrum: Spectrum::new(BARS),
-            bars: [0.0; BARS],
+            analysis: Analysis::new(BARS),
+            kind,
+            effect: kind.build(),
+            scene: RefCell::default(),
             position: None,
             hover: None,
         }
@@ -160,19 +172,18 @@ impl Default for TimelineState {
 
 /// Частота кадров визуализатора. Не частота монитора: звук обновляет спектр
 /// ~100 раз в секунду, а 240 кадров на 240-герцовом мониторе стоили вчетверо больше
-/// процессора. Сглаживание полосок считается по времени, на любой частоте одинаково.
+/// процессора. Сглаживание считается по времени, на любой частоте одинаково.
 const FRAME: Duration = Duration::from_micros(1_000_000 / 60);
-const GAP: f32 = 4.0;
-/// Высота «точки покоя»: гребёнка видна, даже когда звука нет.
-const REST: f32 = 2.0;
-/// Шкала: обычная толщина, толщина под курсором и отступ от полосок.
+/// Шкала: обычная толщина, толщина под курсором и отступ от визуализатора.
 const LINE: f32 = 3.0;
 const LINE_HOVER: f32 = 5.0;
 const LINE_GAP: f32 = 5.0;
+/// Полоса внизу виджета, где клик перематывает: шкала и отступ над ней.
+const SEEK_ZONE: f32 = LINE_HOVER + LINE_GAP;
 
 impl Timeline<'_> {
-    /// Градиент акцентов по всей ширине: полоски и шкала в одной точке одного цвета.
-    fn gradient(&self, width: f32, y: f32, alpha: f32) -> canvas::Fill {
+    /// Градиент акцентов по всей ширине: эффект и шкала в одной точке одного цвета.
+    fn gradient(&self, width: f32, y: f32, alpha: f32) -> canvas::Gradient {
         let mut g = gradient::Linear::new(Point::new(0.0, y), Point::new(width, y));
         for &(at, c) in &self.look.stops {
             g = g.add_stop(
@@ -191,20 +202,28 @@ impl Timeline<'_> {
         if self.frozen {
             return None;
         }
-        let Some(p) = self.player else {
-            state.bars = [0.0; BARS];
-            return None;
-        };
-        // Звука нет и полоски уже опали: стоим.
-        if !self.live && state.bars.iter().all(|&b| b == 0.0) {
+        // Без плеера звука нет вовсе: всё опадает, как после конца трека.
+        let ring = self.player.map(Player::samples);
+        let live = self.live && ring.is_some();
+        // Звука нет и всё уже затихло: стоим.
+        if !live && state.analysis.silent() && state.effect.settled() {
             state.position = None;
             return None;
         }
-        state
-            .bars
-            .copy_from_slice(state.spectrum.update(p.samples()));
-        state.position = self.live.then(|| p.position());
+        let dt = state.analysis.update(ring, now);
+        state.effect.update(&state.analysis, dt);
+        state.position = self.player.filter(|_| live).map(Player::position);
         Some(canvas::Action::request_redraw_at(now + FRAME))
+    }
+}
+
+impl TimelineState {
+    /// Взять эффект, который выбран сейчас. Анимация нового начинается с чистого листа.
+    fn switch(&mut self, kind: EffectKind) {
+        if self.kind != kind {
+            self.kind = kind;
+            self.effect = kind.build();
+        }
     }
 }
 
@@ -218,14 +237,27 @@ impl canvas::Program<Message> for Timeline<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<canvas::Action<Message>> {
-        let at = cursor
-            .position_in(bounds)
-            .map(|p| (p.x / bounds.width).clamp(0.0, 1.0))
-            .filter(|_| self.seekable);
+        let over = cursor.position_in(bounds);
+        // Внизу — шкала: там клик перематывает, выше — переключает эффект.
+        let on_line = over.is_some_and(|p| p.y >= bounds.height - SEEK_ZONE);
+        let at = over
+            .filter(|_| on_line && self.seekable)
+            .map(|p| (p.x / bounds.width).clamp(0.0, 1.0));
         match event {
-            canvas::Event::Window(window::Event::RedrawRequested(now)) => self.tick(state, *now),
+            // Перерисовке всегда предшествует это событие: тут эффект и сменяется,
+            // кто бы его ни выбрал — клик, клавиша или настройки.
+            canvas::Event::Window(window::Event::RedrawRequested(now)) => {
+                state.switch(self.effect);
+                self.tick(state, *now)
+            }
             canvas::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
-                at.map(|x| canvas::Action::publish(Message::Seek(x)).and_capture())
+                match (at, over) {
+                    (Some(x), _) => Some(canvas::Action::publish(Message::Seek(x)).and_capture()),
+                    (None, Some(_)) if !on_line => {
+                        Some(canvas::Action::publish(Message::NextEffect).and_capture())
+                    }
+                    _ => None,
+                }
             }
             canvas::Event::Mouse(mouse::Event::CursorMoved { .. } | mouse::Event::CursorLeft)
                 if state.hover != at =>
@@ -247,36 +279,29 @@ impl canvas::Program<Message> for Timeline<'_> {
     ) -> Vec<Geometry> {
         let mut f = Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        let bars_h = h - LINE_HOVER - LINE_GAP;
-        // Шаг полосок — целое число пикселей, а вся гребёнка по центру: края чёткие.
-        let n = BARS as f32;
-        let pitch = ((w + GAP) / n).floor();
-        let bar_w = pitch - GAP;
-        let x0 = ((w - (n * pitch - GAP)) / 2.0).round();
-        let radius = (bar_w / 2.0).min(2.0);
-        let bar = |p: &mut canvas::path::Builder, i: usize, height: f32| {
-            let top_left = Point::new(x0 + i as f32 * pitch, bars_h - height);
-            p.rounded_rectangle(top_left, Size::new(bar_w, height), radius.into());
-        };
 
-        // Гребёнка покоя, а поверх — живые полоски. Каждый слой — один путь и одна заливка.
-        f.fill(
-            &Path::new(|p| (0..BARS).for_each(|i| bar(p, i, REST))),
-            self.gradient(w, 0.0, 0.35),
-        );
-        let live = Path::new(|p| {
-            for (i, &v) in state.bars.iter().enumerate() {
-                // Степень делает силуэт контрастнее: тихое ниже, громкое выше.
-                let height = v.powf(1.3) * bars_h;
-                if height > REST + 0.5 {
-                    bar(p, i, height);
-                }
+        let mut scene = state.scene.borrow_mut();
+        scene.clear();
+        state
+            .effect
+            .draw(&state.analysis, w, h - SEEK_ZONE, self.frozen, &mut scene);
+        for (paint, shapes) in scene.layers() {
+            // Слой — один путь и одна заливка.
+            let path = Path::new(|p| shapes.iter().for_each(|s| trace(p, &scene, s)));
+            match paint {
+                Paint::Fill { alpha } => f.fill(&path, self.gradient(w, 0.0, alpha)),
+                Paint::Stroke { alpha, width } => f.stroke(
+                    &path,
+                    Stroke {
+                        style: self.gradient(w, 0.0, alpha).into(),
+                        width,
+                        line_cap: LineCap::Round,
+                        line_join: LineJoin::Round,
+                        ..Stroke::default()
+                    },
+                ),
             }
-        });
-        f.fill(
-            &live,
-            self.gradient(w, 0.0, if self.frozen { 0.35 } else { 1.0 }),
-        );
+        }
 
         let position = state
             .position
@@ -320,10 +345,32 @@ impl canvas::Program<Message> for Timeline<'_> {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> mouse::Interaction {
-        if self.seekable && cursor.is_over(bounds) {
+        // Визуализатор кликабелен всегда, шкала — когда есть что перематывать.
+        let clickable = cursor
+            .position_in(bounds)
+            .is_some_and(|p| p.y < bounds.height - SEEK_ZONE || self.seekable);
+        if clickable {
             mouse::Interaction::Pointer
         } else {
             mouse::Interaction::default()
+        }
+    }
+}
+
+/// Добавить фигуру эффекта к пути.
+fn trace(p: &mut canvas::path::Builder, scene: &Scene, shape: &Shape) {
+    match shape {
+        Shape::Rect { x, y, w, h, radius } => {
+            p.rounded_rectangle(Point::new(*x, *y), Size::new(*w, *h), (*radius).into());
+        }
+        Shape::Line { points } => {
+            let mut points = scene.points(points).iter();
+            if let Some(&[x, y]) = points.next() {
+                p.move_to(Point::new(x, y));
+                for &[x, y] in points {
+                    p.line_to(Point::new(x, y));
+                }
+            }
         }
     }
 }

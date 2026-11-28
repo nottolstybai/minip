@@ -14,6 +14,7 @@ use yminip_core::config::Settings;
 use yminip_core::cover::Cover;
 use yminip_core::hotkey::Hotkey;
 use yminip_core::model::Track;
+use yminip_core::visual::EffectKind;
 use yminip_core::{Error, ErrorKind, Result, config};
 
 use crate::bg::{self, Slot};
@@ -57,6 +58,8 @@ pub struct App {
     window: Option<window::Id>,
     /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
     pub(crate) visible: bool,
+    /// Эффект визуализатора.
+    pub(crate) effect: EffectKind,
     settings: Settings,
     /// Держит регистрацию «показать / скрыть» в системе. Без неё окно не прячется:
     /// иначе его потом не вернуть (кнопки в панели задач нет).
@@ -173,6 +176,8 @@ pub enum Message {
     Next,
     Prev,
     Seek(f32),
+    /// Следующий эффект визуализатора: клик по нему или клавиша V.
+    NextEffect,
 }
 
 impl App {
@@ -192,6 +197,7 @@ impl App {
         let mut app = Self {
             window: None,
             visible: true,
+            effect: settings.effect(),
             settings,
             hotkey,
             hotkey_problem,
@@ -563,6 +569,10 @@ impl App {
                 }
                 Task::none()
             }
+            Message::NextEffect => {
+                self.set_effect(self.effect.next());
+                Task::none()
+            }
         }
     }
 
@@ -689,6 +699,17 @@ impl App {
             keyboard::Key::Named(Named::ArrowUp) if self.expanded && !self.results.is_empty() => {
                 self.select(self.selected.map_or(0, |i| i.saturating_sub(1)))
             }
+            // V — следующий эффект визуализатора. Пока фокус в поле поиска, буквы забирает
+            // оно, и V остаётся буквой. Клавиша — по латинской букве: «м» на том же месте
+            // в русской раскладке, как и прежде, начинает поиск.
+            keyboard::Key::Character(c)
+                if c.eq_ignore_ascii_case("v")
+                    && self.api.is_some()
+                    && !modifiers.command()
+                    && !modifiers.alt() =>
+            {
+                self.update(Message::NextEffect)
+            }
             // Начал печатать в свёрнутом виде — открываем поиск с этой буквой.
             _ if !self.expanded && self.api.is_some() && !modifiers.command() => {
                 match text.filter(|t| t.chars().all(|c| !c.is_control())) {
@@ -711,6 +732,17 @@ impl App {
             self.set_expanded(false)
         } else {
             self.hide()
+        }
+    }
+
+    /// Сменить эффект визуализатора и запомнить его. Файл перечитываем перед записью,
+    /// как в `remember`.
+    fn set_effect(&mut self, effect: EffectKind) {
+        self.effect = effect;
+        self.settings = config::load_settings();
+        self.settings.effect = Some(effect.id().to_string());
+        if let Err(e) = config::save_settings(&self.settings) {
+            log(&e);
         }
     }
 

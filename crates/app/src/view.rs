@@ -210,6 +210,7 @@ fn player(app: &App) -> Element<'_, Message> {
     let timeline = Canvas::new(Timeline {
         player: app.player(),
         look,
+        effect: app.effect,
         // Скрытое окно не анимируем: на macOS перерисовки приходят и скрытому окну.
         live: app.state == Playback::Playing && app.visible,
         frozen: app.state == Playback::Paused,

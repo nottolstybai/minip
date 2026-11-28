@@ -1,8 +1,9 @@
-//! Звук: скачивание потока, воспроизведение и спектр для визуализатора.
+//! Звук: скачивание потока, воспроизведение и семплы для визуализатора.
 
 mod download;
 mod player;
-mod spectrum;
+mod ring;
 
 pub use player::{Loaded, Player, Start};
-pub use spectrum::{SampleRing, Spectrum};
+pub(crate) use ring::Read;
+pub use ring::SampleRing;

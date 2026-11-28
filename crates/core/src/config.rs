@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 
 use crate::Result;
+use crate::visual::EffectKind;
 
 /// Папка настроек: `%APPDATA%\yminip\config` на Windows,
 /// `~/Library/Application Support/yminip` на macOS, `~/.config/yminip` на Linux.
@@ -97,11 +98,22 @@ pub struct Settings {
     /// Где окно было в последний раз: левый верхний угол. На Windows — физические
     /// пиксели экрана, на macOS — точки.
     pub window: Option<[i32; 2]>,
+    /// Эффект визуализатора, [`EffectKind::id`]. Строка, а не перечисление: имя
+    /// из будущей версии не должно ломать чтение остальных настроек.
+    pub effect: Option<String>,
 }
 
 impl Settings {
     pub fn hotkey(&self) -> &str {
         self.hotkey.as_deref().unwrap_or(crate::hotkey::DEFAULT)
+    }
+
+    /// Эффект визуализатора; не задан или незнакомый — по умолчанию.
+    pub fn effect(&self) -> EffectKind {
+        self.effect
+            .as_deref()
+            .and_then(EffectKind::from_id)
+            .unwrap_or_default()
     }
 }
 
