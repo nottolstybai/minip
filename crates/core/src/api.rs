@@ -8,9 +8,10 @@ use md5::{Digest as _, Md5};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
+use crate::error::short;
 use crate::http::{self, ANDROID_CLIENT, API_BASE, DESKTOP_CLIENT, MP3_SALT, SIGN_KEY, agent};
-use crate::model::{Account, Stream, Track};
-use crate::{Error, Result};
+use crate::model::{Account, StreamInfo, Track, id_of};
+use crate::{Error, ErrorKind, Result};
 
 /// Станция «Моей волны».
 pub const MY_WAVE: &str = "user:onyourwave";
@@ -34,27 +35,28 @@ impl std::fmt::Debug for Api {
     }
 }
 
-fn short(s: &str) -> String {
-    s.chars().take(200).collect()
-}
-
 /// Ответ API: проверить статус и достать поле `result`.
+/// Статус смотрим до разбора JSON: на 401 тело бывает и не JSON.
 fn result(status: u16, text: &str) -> Result<Value> {
-    let v: Value = serde_json::from_str(text)
-        .map_err(|_| Error::server(format!("HTTP {status}: {}", short(text))))?;
     if !(200..300).contains(&status) {
-        let msg = v
-            .pointer("/error/message")
-            .or_else(|| v.pointer("/error/name"))
-            .and_then(Value::as_str)
-            .unwrap_or("");
+        let msg = serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|v| {
+                let m = v
+                    .pointer("/error/message")
+                    .or_else(|| v.pointer("/error/name"))?;
+                m.as_str().map(String::from)
+            })
+            .unwrap_or_else(|| short(text));
+        // Вход кончился — только 401. 403 бывает и с живым токеном (регион, нет Плюса),
+        // из-за него выкидывать из аккаунта нельзя.
         return Err(match status {
-            401 | 403 => Error::auth(format!(
-                "нет доступа (HTTP {status}): токен не подошёл или истёк. {msg}"
-            )),
+            401 => Error::auth(format!("вход больше не действует (HTTP 401): {msg}")),
             _ => Error::server(format!("HTTP {status}: {msg}")),
         });
     }
+    let v: Value = serde_json::from_str(text)
+        .map_err(|_| Error::server(format!("HTTP {status}: {}", short(text))))?;
     // Забираем `result` без копирования: ответ поиска — сотни килобайт.
     match v {
         Value::Object(mut m) => Ok(m.remove("result").unwrap_or(Value::Object(m))),
@@ -111,11 +113,10 @@ impl Api {
         let acc = v
             .get("account")
             .ok_or_else(|| Error::server("в ответе нет account"))?;
-        let uid = match acc.get("uid") {
-            Some(Value::Number(n)) => n.to_string(),
-            Some(Value::String(s)) => s.clone(),
-            _ => return Err(Error::auth("Яндекс не узнал токен: нужно войти заново")),
-        };
+        let uid = acc
+            .get("uid")
+            .and_then(id_of)
+            .ok_or_else(|| Error::auth("Яндекс не узнал токен: нужно войти заново"))?;
         let s = |k: &str| {
             acc.get(k)
                 .and_then(Value::as_str)
@@ -154,16 +155,22 @@ impl Api {
 
     /// Прямая ссылка на аудио: сначала mp3 до 320 кбит/с через download-info,
     /// если не вышло, то через get-file-info.
-    pub fn stream(&self, track_id: &str) -> Result<Stream> {
+    pub fn stream(&self, track_id: &str) -> Result<StreamInfo> {
         match self.stream_mp3(track_id) {
             Ok(s) => Ok(s),
             Err(e1) => self.stream_file_info(track_id).map_err(|e2| {
-                Error::new(e2.kind, format!("download-info: {e1}; get-file-info: {e2}"))
+                // Вход кончился, если хоть один из способов так сказал.
+                let kind = if e1.kind == ErrorKind::Auth {
+                    e1.kind
+                } else {
+                    e2.kind
+                };
+                Error::new(kind, format!("download-info: {e1}; get-file-info: {e2}"))
             }),
         }
     }
 
-    fn stream_mp3(&self, track_id: &str) -> Result<Stream> {
+    fn stream_mp3(&self, track_id: &str) -> Result<StreamInfo> {
         let v = self.get(&format!("/tracks/{track_id}/download-info"), &[])?;
         let variants = v
             .as_array()
@@ -190,14 +197,14 @@ impl Api {
             )));
         }
         let xml = resp.body_mut().read_to_string()?;
-        Ok(Stream {
+        Ok(StreamInfo {
             url: mp3_url(&xml)?,
             codec: "mp3".into(),
             bitrate_kbps: bitrate(pick) as u32,
         })
     }
 
-    fn stream_file_info(&self, track_id: &str) -> Result<Stream> {
+    fn stream_file_info(&self, track_id: &str) -> Result<StreamInfo> {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -235,7 +242,7 @@ impl Api {
             .and_then(Value::as_str)
             .or_else(|| info.pointer("/urls/0").and_then(Value::as_str))
             .ok_or_else(|| Error::server("нет url в downloadInfo"))?;
-        Ok(Stream {
+        Ok(StreamInfo {
             url: url.to_string(),
             codec: info
                 .get("codec")
@@ -359,6 +366,27 @@ fn xml_tag<'a>(xml: &'a str, name: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use crate::ErrorKind;
+
+    #[test]
+    fn only_401_means_the_login_is_gone() {
+        // 401 бывает и без JSON в теле.
+        assert_eq!(
+            super::result(401, "<html>Unauthorized</html>")
+                .unwrap_err()
+                .kind,
+            ErrorKind::Auth
+        );
+        let forbidden = r#"{"error":{"name":"forbidden","message":"region"}}"#;
+        assert_eq!(
+            super::result(403, forbidden).unwrap_err().kind,
+            ErrorKind::Server
+        );
+        assert_eq!(
+            super::result(200, r#"{"result":{"a":1}}"#).unwrap(),
+            serde_json::json!({"a": 1})
+        );
+    }
     #[test]
     fn mp3_url_is_signed_like_the_official_client() {
         let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><download-info><host>s123.storage.yandex.net</host>\

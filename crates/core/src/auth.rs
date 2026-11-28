@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use crate::config::SavedToken;
+use crate::error::short;
 use crate::http::{OAUTH_BASE, OAUTH_CLIENT_ID, OAUTH_CLIENT_SECRET, agent};
 use crate::{Error, Result};
 
@@ -42,10 +43,6 @@ fn post(path: &str, form: &[(&str, &str)]) -> Result<Value> {
         .send_form(form.iter().copied())?;
     let text = resp.body_mut().read_to_string()?;
     serde_json::from_str(&text).map_err(|_| Error::server(format!("ответ OAuth: {}", short(&text))))
-}
-
-fn short(s: &str) -> String {
-    s.chars().take(200).collect()
 }
 
 fn str_field(v: &Value, k: &str) -> Option<String> {

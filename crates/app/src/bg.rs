@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use iced::futures::channel::oneshot;
+use iced::futures::executor::ThreadPool;
 use yminip_core::{Error, Result};
 
 /// Выполнить блокирующую работу ядра в отдельном потоке и дождаться результата.
@@ -19,6 +20,29 @@ pub fn run<T: Send + 'static>(
         spawned.map_err(|e| Error::other(format!("поток: {e}")))?;
         rx.await
             .unwrap_or_else(|_| Err(Error::other("фоновая задача упала")))
+    }
+}
+
+/// Исполнитель iced на одном потоке. Пул по умолчанию заводит поток на каждое ядро
+/// (16 спящих потоков), а нашим задачам нечего делать параллельно: вся блокирующая
+/// работа идёт в [`run`], исполнитель только ждёт её результатов.
+pub struct Executor(ThreadPool);
+
+impl iced::Executor for Executor {
+    fn new() -> std::result::Result<Self, iced::futures::io::Error> {
+        ThreadPool::builder()
+            .pool_size(1)
+            .name_prefix("iced")
+            .create()
+            .map(Self)
+    }
+
+    fn spawn(&self, future: impl Future<Output = ()> + Send + 'static) {
+        self.0.spawn_ok(future);
+    }
+
+    fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
+        iced::futures::executor::block_on(future)
     }
 }
 

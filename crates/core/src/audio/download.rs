@@ -1,26 +1,28 @@
 //! Трек играет, пока докачивается: декодер читает то, что уже пришло, и ждёт остальное.
-//! mp3 на 320 кбит/с весит около 10 МБ, поэтому держим его целиком в памяти.
+//!
+//! Байты идут во временный файл, а не в память процесса: трек на 320 кбит/с весит
+//! 2,4 МБ в минуту, часовой микс — 144 МБ. Свежие данные всё равно лежат в кэше
+//! системы, а файл удаляется, как только трек больше не нужен.
 //!
 //! Ждать здесь можно: читает поток декодера, а не звуковой колбэк (см. `player.rs`).
 
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::Result;
 
-/// Больше этого заранее не резервируем, даже если сервер обещает: защита от
-/// абсурдного Content-Length.
-const MAX_RESERVE: u64 = 64 * 1024 * 1024;
-
 #[derive(Default)]
 struct State {
-    data: Vec<u8>,
+    /// Сколько байтов уже в файле.
+    have: u64,
     done: bool,
     error: Option<String>,
 }
 
-#[derive(Default)]
 struct Shared {
+    file: File,
     state: Mutex<State>,
     cv: Condvar,
 }
@@ -32,7 +34,7 @@ impl Shared {
 }
 
 /// Читатель потока для декодера. Пока он жив, загрузка идёт; когда трек сменили
-/// и декодер выбросили, фоновая загрузка останавливается сама.
+/// и декодер выбросили, фоновая загрузка останавливается, а файл удаляется.
 pub struct Stream {
     shared: Arc<Shared>,
     len: Option<u64>,
@@ -54,11 +56,11 @@ impl Stream {
 
     /// Качать из `body` в фоновом потоке.
     fn spawn(mut body: impl Read + Send + 'static, len: Option<u64>) -> Result<Self> {
-        let shared = Arc::new(Shared::default());
-        shared
-            .lock()
-            .data
-            .reserve(len.unwrap_or(0).min(MAX_RESERVE) as usize);
+        let shared = Arc::new(Shared {
+            file: temp_file()?,
+            state: Mutex::default(),
+            cv: Condvar::new(),
+        });
         let bg = shared.clone();
         std::thread::Builder::new()
             .name("download".into())
@@ -69,12 +71,16 @@ impl Stream {
                     if Arc::strong_count(&bg) == 1 {
                         return;
                     }
-                    let res = body.read(&mut chunk);
+                    let have = bg.lock().have;
+                    let res = match body.read(&mut chunk) {
+                        Ok(n) => write_all_at(&bg.file, &chunk[..n], have).map(|()| n),
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => Err(e),
+                    };
                     let mut st = bg.lock();
                     match res {
                         Ok(0) => st.done = true,
-                        Ok(n) => st.data.extend_from_slice(&chunk[..n]),
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Ok(n) => st.have += n as u64,
                         Err(e) => {
                             st.error = Some(e.to_string());
                             st.done = true;
@@ -102,25 +108,27 @@ impl Stream {
 
 impl Read for Stream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut st = self.shared.lock();
-        // Ждём, пока байты по нашей позиции докачаются (или загрузка кончится).
-        while (st.data.len() as u64) <= self.pos && !st.done {
-            st = self
-                .shared
-                .cv
-                .wait(st)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        let have = st.data.len() as u64;
-        if self.pos >= have {
-            return match &st.error {
-                Some(e) => Err(io::Error::other(format!("загрузка оборвалась: {e}"))),
-                None => Ok(0),
-            };
-        }
-        let start = self.pos as usize;
-        let n = buf.len().min(st.data.len() - start);
-        buf[..n].copy_from_slice(&st.data[start..start + n]);
+        let have = {
+            let mut st = self.shared.lock();
+            // Ждём, пока байты по нашей позиции докачаются (или загрузка кончится).
+            while st.have <= self.pos && !st.done {
+                st = self
+                    .shared
+                    .cv
+                    .wait(st)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+            if self.pos >= st.have {
+                return match &st.error {
+                    Some(e) => Err(io::Error::other(format!("загрузка оборвалась: {e}"))),
+                    None => Ok(0),
+                };
+            }
+            st.have
+        };
+        // Читаем без замка: эти байты уже записаны и больше не меняются.
+        let n = (buf.len() as u64).min(have - self.pos) as usize;
+        let n = read_at(&self.shared.file, &mut buf[..n], self.pos)?;
         self.pos += n as u64;
         Ok(n)
     }
@@ -143,6 +151,58 @@ impl Seek for Stream {
         })?;
         Ok(self.pos)
     }
+}
+
+/// Временный файл, который исчезнет сам, когда его закроют (или упадёт процесс).
+fn temp_file() -> io::Result<File> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "{}-{}-{}.part",
+        crate::APP_NAME,
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_DELETE_ON_CLOSE: система удалит файл, когда закроется последний дескриптор.
+        opts.custom_flags(0x0400_0000);
+    }
+    let file = opts.open(&path)?;
+    // На Unix открытый файл можно удалить сразу: место освободится после закрытия.
+    #[cfg(unix)]
+    std::fs::remove_file(&path)?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::read_at(f, buf, at)
+}
+
+#[cfg(unix)]
+fn write_all_at(f: &File, buf: &[u8], at: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::write_all_at(f, buf, at)
+}
+
+#[cfg(windows)]
+fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_read(f, buf, at)
+}
+
+#[cfg(windows)]
+fn write_all_at(f: &File, mut buf: &[u8], mut at: u64) -> io::Result<()> {
+    while !buf.is_empty() {
+        let n = std::os::windows::fs::FileExt::seek_write(f, buf, at)?;
+        if n == 0 {
+            return Err(io::ErrorKind::WriteZero.into());
+        }
+        buf = &buf[n..];
+        at += n as u64;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

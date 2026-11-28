@@ -1,21 +1,26 @@
-//! Воспроизведение без ожиданий в звуковом колбэке.
+//! Воспроизведение без ожиданий и без выделения памяти в звуковом колбэке.
 //!
-//! У каждого трека свой поток декодера: он читает загрузку (и может ждать сеть)
-//! и кладёт готовые семплы в кольцо без блокировок. Звуковой колбэк только забирает
-//! их оттуда, а если там пусто, играет тишину. Пауза, громкость, перемотка и смена
-//! трека — атомарные флаги: ни интерфейс, ни звук никого не ждут.
+//! В микшере один постоянный источник [`Output`] на всё время жизни плеера: он не
+//! кончается, поэтому rodio не пересоздаёт ресемплер на границе треков. Треки приходят
+//! к нему через очередь без блокировок, а отыгранные уходят обратно через другую,
+//! чтобы их память освобождалась не в колбэке.
+//!
+//! У каждого трека свой поток декодера ([`Decode`]): он читает загрузку (и может
+//! ждать сеть), приводит звук к формату устройства и кладёт его в кольцо. Колбэк
+//! только забирает готовые кадры, а если их нет — играет тишину. Пауза, громкость,
+//! перемотка и смена трека — атомарные флаги: ни интерфейс, ни звук никого не ждут.
 //!
 //! Звуковое устройство живёт в своём потоке: на macOS поток звука нельзя передавать
 //! между потоками.
 
-use std::num::NonZero;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
-use rodio::mixer::Mixer;
-use rodio::{Decoder, Source};
+use rodio::source::UniformSourceIterator;
+use rodio::{ChannelCount, Decoder, SampleRate, Source};
 
 use super::download::Stream;
 use super::spectrum::SampleRing;
@@ -23,84 +28,142 @@ use crate::{Error, Result};
 
 /// Сколько звука держит кольцо между декодером и колбэком.
 const BUFFER: Duration = Duration::from_millis(500);
-/// mp3 бывает только моно и стерео; запас на всякий случай.
+/// Сколько семплов декодер готовит за раз.
+const CHUNK: usize = 4096;
+/// Сколько спать декодеру, когда кольцо полное или трек уже декодирован:
+/// кольцо на 500 мс опустеет не раньше чем через 400 мс.
+const NAP: Duration = Duration::from_millis(100);
+/// Ожидание колбэка во время перемотки: он отвечает за один свой период (~10 мс).
+const NAP_SEEK: Duration = Duration::from_millis(2);
 const MAX_CHANNELS: usize = 8;
 const NO_SEEK: u64 = u64::MAX;
-/// Сколько семплов декодер готовит за раз.
-const CHUNK: usize = 2048;
+/// Столько семплов копится для спектра, прежде чем уйти в кольцо визуализатора.
+const TAP_BATCH: usize = 256;
+/// Если интерфейс держит кольцо визуализатора, копим, но не больше этого.
+const TAP_MAX: usize = 4096;
 
 /// Трек, готовый к воспроизведению: поток открыт, декодер разобрал заголовок.
 pub struct Loaded {
     decoder: Decoder<Stream>,
 }
 
-/// Общие флаги трека: их пишут интерфейс и декодер, читает колбэк.
+/// Флаги трека: их пишут интерфейс и декодер, читает колбэк.
+#[derive(Default)]
 struct Control {
+    /// Трек сменили или остановили: колбэк его выбрасывает, декодер выходит.
     stop: AtomicBool,
     paused: AtomicBool,
     /// Сколько кадров отдано звуковой карте: это позиция трека.
     played: AtomicU64,
     /// Куда перемотать, в кадрах; NO_SEEK — никуда.
     seek: AtomicU64,
+    /// Перемотка запрошена, но ещё не сделана: позиция пока — `target`.
+    seeking: AtomicBool,
+    target: AtomicU64,
     /// Декодер просит колбэк выбросить всё из кольца (перед перемоткой).
     flush: AtomicBool,
     /// Декодер дошёл до конца файла.
     decoded: AtomicBool,
+    /// Колбэк отыграл всё до конца.
+    ended: AtomicBool,
 }
 
-struct Current {
+/// Трек в руках колбэка.
+struct Track {
+    rx: rtrb::Consumer<f32>,
     ctrl: Arc<Control>,
-    rate: u32,
+}
+
+/// Общее для всех треков.
+struct Shared {
+    /// Громкость 0..1 как биты f32.
+    volume: AtomicU32,
+    /// Считать ли спектр: когда окно скрыто, визуализатору семплы не нужны.
+    analyze: AtomicBool,
+    ring: SampleRing,
 }
 
 pub struct Player {
-    mixer: Mixer,
-    current: Mutex<Option<Current>>,
-    /// Громкость 0..1 как биты f32: общая для всех треков.
-    volume: Arc<AtomicU32>,
-    ring: Arc<SampleRing>,
+    /// Новые треки для колбэка.
+    tracks: Mutex<rtrb::Producer<Track>>,
+    /// Отыгранные треки от колбэка: освобождаем их здесь, а не в звуковом потоке.
+    trash: Mutex<rtrb::Consumer<Track>>,
+    current: Mutex<Option<Arc<Control>>>,
+    shared: Arc<Shared>,
+    channels: ChannelCount,
+    rate: SampleRate,
     /// Пока отправитель жив, поток устройства держит звуковую карту открытой.
     _device: mpsc::Sender<()>,
 }
 
 impl Player {
-    /// Открыть звуковое устройство по умолчанию. `on_device_error` зовётся из потока
-    /// звука, если устройство пропало или сменилось: тогда плеер надо открыть заново.
-    pub fn new(on_device_error: impl Fn(String) + Send + 'static) -> Result<Self> {
-        let (mixer_tx, mixer_rx) = mpsc::channel();
+    /// Открыть звуковое устройство по умолчанию. `on_device_lost` зовётся из звукового
+    /// потока, если устройство пропало или его поток больше не годится (выдернули
+    /// наушники, сменили устройство по умолчанию): тогда плеер надо открыть заново.
+    pub fn new(on_device_lost: impl Fn() + Send + 'static) -> Result<Self> {
+        let shared = Arc::new(Shared {
+            volume: AtomicU32::new(1.0f32.to_bits()),
+            analyze: AtomicBool::new(true),
+            ring: SampleRing::default(),
+        });
+        let (tracks_tx, tracks_rx) = rtrb::RingBuffer::new(4);
+        let (trash_tx, trash_rx) = rtrb::RingBuffer::new(8);
+        let (format_tx, format_rx) = mpsc::channel();
         let (keep_tx, keep_rx) = mpsc::channel::<()>();
+        let out_shared = shared.clone();
         std::thread::Builder::new()
             .name("audio-device".into())
             .spawn(move || {
                 let sink = rodio::DeviceSinkBuilder::from_default_device()
                     .and_then(|b| {
-                        b.with_error_callback(move |e| on_device_error(e.to_string()))
-                            .open_stream()
+                        b.with_error_callback(move |e: rodio::CpalError| {
+                            // Перегрузка процессора (Xrun) или «маршрут сменился, поток жив»
+                            // переоткрытия не требуют.
+                            if matches!(
+                                e.kind(),
+                                rodio::CpalErrorKind::DeviceNotAvailable
+                                    | rodio::CpalErrorKind::StreamInvalidated
+                            ) {
+                                on_device_lost();
+                            }
+                        })
+                        .open_stream()
                     })
-                    // Устройство по умолчанию не открылось с нашими настройками: пусть rodio
-                    // переберёт варианты сам (без уведомлений об ошибках, но со звуком).
+                    // Не открылось с нашими настройками: пусть rodio переберёт варианты сам
+                    // (без уведомлений о потере устройства, но со звуком).
                     .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink());
                 match sink {
                     Ok(mut sink) => {
                         sink.log_on_drop(false);
-                        let _ = mixer_tx.send(Ok(sink.mixer().clone()));
+                        let (channels, rate) =
+                            (sink.config().channel_count(), sink.config().sample_rate());
+                        sink.mixer()
+                            .add(Output::new(tracks_rx, trash_tx, out_shared, channels, rate));
+                        let _ = format_tx.send(Ok((channels, rate)));
                         // Ждём, пока Player не выбросят: recv вернёт ошибку.
                         let _ = keep_rx.recv();
                     }
                     Err(e) => {
-                        let _ = mixer_tx.send(Err(e.to_string()));
+                        let _ = format_tx.send(Err(e.to_string()));
                     }
                 }
             })?;
-        let mixer = mixer_rx
+        let (channels, rate) = format_rx
             .recv()
             .map_err(|_| Error::audio("звук: поток устройства упал"))?
             .map_err(|e| Error::audio(format!("звук: не открылось устройство: {e}")))?;
+        if usize::from(channels.get()) > MAX_CHANNELS {
+            return Err(Error::audio(format!(
+                "звук: устройство на {channels} каналов не поддерживается"
+            )));
+        }
         Ok(Self {
-            mixer,
+            tracks: Mutex::new(tracks_tx),
+            trash: Mutex::new(trash_rx),
             current: Mutex::default(),
-            volume: Arc::new(AtomicU32::new(1.0f32.to_bits())),
-            ring: Arc::default(),
+            shared,
+            channels,
+            rate,
             _device: keep_tx,
         })
     }
@@ -108,9 +171,8 @@ impl Player {
     /// Открыть поток и разобрать заголовок. Ждёт первых байтов: звать в фоне.
     pub fn load(url: &str) -> Result<Loaded> {
         let stream = Stream::open(url)?;
-        let mut builder = Decoder::builder()
-            .with_seekable(true)
-            .with_coarse_seek(true);
+        // Перемотка точная: файл качается целиком, искать кадр по нему быстро.
+        let mut builder = Decoder::builder().with_seekable(true);
         if let Some(len) = stream.byte_len() {
             builder = builder.with_byte_len(len);
         }
@@ -122,212 +184,313 @@ impl Player {
     }
 
     /// Заменить текущий трек загруженным и играть. Не ждёт ничего.
-    /// `on_end` зовётся из звукового потока, когда трек доиграл (или его загрузка
-    /// оборвалась); при смене трека — нет. В нём можно только отправить сообщение.
+    /// `on_end` зовётся из потока декодера, когда трек доиграл до конца (или его
+    /// загрузка оборвалась); при смене или остановке трека — нет.
     pub fn play(&self, track: Loaded, on_end: impl FnOnce() + Send + 'static) -> Result<()> {
-        let decoder = track.decoder;
-        let channels = decoder.channels();
-        let rate = decoder.sample_rate();
-        if usize::from(channels.get()) > MAX_CHANNELS {
-            return Err(Error::audio(format!(
-                "звук: {channels} каналов не поддерживается"
-            )));
-        }
-        let capacity =
-            (rate.get() as f32 * BUFFER.as_secs_f32()) as usize * usize::from(channels.get());
-        let (tx, rx) = rtrb::RingBuffer::new(capacity);
+        self.empty_trash();
+        let src = UniformSourceIterator::new(track.decoder, self.channels, self.rate);
+        let samples = (self.rate.get() as f32 * BUFFER.as_secs_f32()) as usize
+            * usize::from(self.channels.get());
+        let (tx, rx) = rtrb::RingBuffer::new(samples);
         let ctrl = Arc::new(Control {
-            stop: AtomicBool::new(false),
-            paused: AtomicBool::new(false),
-            played: AtomicU64::new(0),
             seek: AtomicU64::new(NO_SEEK),
-            flush: AtomicBool::new(false),
-            decoded: AtomicBool::new(false),
+            ..Control::default()
         });
-
-        let dc = ctrl.clone();
+        if self
+            .tracks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Track {
+                rx,
+                ctrl: ctrl.clone(),
+            })
+            .is_err()
+        {
+            return Err(Error::audio("звук: устройство не отвечает"));
+        }
+        let mut decode = Decode::new(src, tx, ctrl.clone(), self.rate);
         std::thread::Builder::new()
             .name("decoder".into())
-            .spawn(move || decode(decoder, tx, &dc, rate.get()))?;
-        self.mixer.add(Output {
-            rx,
-            ctrl: ctrl.clone(),
-            channels,
-            rate,
-            frame: [0.0; MAX_CHANNELS],
-            pos: usize::from(channels.get()),
-            volume: self.volume.clone(),
-            ring: self.ring.clone(),
-            batch: Vec::with_capacity(512),
-            on_end: Some(Box::new(on_end)),
-        });
-        let old = self.lock().replace(Current {
-            ctrl,
-            rate: rate.get(),
-        });
-        if let Some(old) = old {
-            // Старый трек сам уйдёт из микшера на следующем семпле, его декодер — следом.
-            old.ctrl.stop.store(true, Release);
-        }
+            .spawn(move || {
+                // Упавший декодер — тоже конец трека: пусть играет следующий.
+                if std::panic::catch_unwind(AssertUnwindSafe(|| decode.run())).unwrap_or(true) {
+                    on_end();
+                }
+            })?;
+        self.stop();
+        *self.lock() = Some(ctrl);
         Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Current>> {
+    /// Остановить текущий трек (например, пока грузится следующий).
+    pub fn stop(&self) {
+        if let Some(c) = self.lock().take() {
+            c.stop.store(true, Release);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Control>>> {
         self.current.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn with<T>(&self, f: impl FnOnce(&Current) -> T) -> Option<T> {
-        self.lock().as_ref().map(f)
+    /// Освободить отыгранные треки (кольцо и поток), которые вернул колбэк.
+    fn empty_trash(&self) {
+        let mut trash = self.trash.lock().unwrap_or_else(PoisonError::into_inner);
+        while trash.pop().is_ok() {}
     }
 
-    pub fn pause(&self) {
-        self.with(|c| c.ctrl.paused.store(true, Relaxed));
-    }
-
-    pub fn resume(&self) {
-        self.with(|c| c.ctrl.paused.store(false, Relaxed));
+    pub fn set_paused(&self, paused: bool) {
+        if let Some(c) = &*self.lock() {
+            c.paused.store(paused, Relaxed);
+        }
     }
 
     pub fn position(&self) -> Duration {
-        self.with(|c| {
-            Duration::from_secs_f64(c.ctrl.played.load(Relaxed) as f64 / f64::from(c.rate))
-        })
-        .unwrap_or_default()
+        let frames = self.lock().as_ref().map_or(0, |c| {
+            if c.seeking.load(Acquire) {
+                c.target.load(Relaxed)
+            } else {
+                c.played.load(Relaxed)
+            }
+        });
+        Duration::from_secs_f64(frames as f64 / f64::from(self.rate.get()))
     }
 
-    /// Перемотать. Не ждёт: декодер перемотает у себя, позиция обновится, когда звук
-    /// с нового места пойдёт в колбэк.
+    /// Перемотать. Не ждёт: декодер перемотает у себя.
     pub fn seek(&self, to: Duration) {
-        self.with(|c| {
-            c.ctrl
-                .seek
-                .store((to.as_secs_f64() * f64::from(c.rate)) as u64, Release)
-        });
+        if let Some(c) = &*self.lock() {
+            let frames = (to.as_secs_f64() * f64::from(self.rate.get())) as u64;
+            c.target.store(frames, Relaxed);
+            c.seeking.store(true, Release);
+            c.seek.store(frames, Release);
+        }
     }
 
     /// Громкость 0..1.
     pub fn set_volume(&self, v: f32) {
-        self.volume.store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
+        self.shared
+            .volume
+            .store(v.clamp(0.0, 1.0).to_bits(), Relaxed);
+    }
+
+    /// Считать ли спектр. Выключать, когда визуализатор не виден.
+    pub fn set_analysis(&self, on: bool) {
+        self.shared.analyze.store(on, Relaxed);
     }
 
     /// Семплы для визуализатора.
-    pub fn samples(&self) -> Arc<SampleRing> {
-        self.ring.clone()
+    pub fn samples(&self) -> &SampleRing {
+        &self.shared.ring
     }
 }
 
 impl Drop for Player {
     fn drop(&mut self) {
-        if let Some(c) = self.lock().take() {
-            c.ctrl.stop.store(true, Release);
-        }
+        self.stop();
     }
 }
 
-/// Поток декодера: читает трек и наполняет кольцо. Ждать сеть здесь можно.
-fn decode(mut dec: Decoder<Stream>, mut tx: rtrb::Producer<f32>, ctrl: &Control, rate: u32) {
-    let mut buf: Vec<f32> = Vec::with_capacity(CHUNK);
-    let nap = || std::thread::sleep(Duration::from_millis(5));
-    while !ctrl.stop.load(Acquire) {
-        let seek = ctrl.seek.swap(NO_SEEK, AcqRel);
-        if seek != NO_SEEK {
-            // Колбэк выбрасывает из кольца звук со старого места; пока он этого не
-            // сделал, новое класть нельзя.
-            ctrl.flush.store(true, Release);
-            while ctrl.flush.load(Acquire) && !ctrl.stop.load(Acquire) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            buf.clear();
-            // Ошибку перемотки (например, за конец) не считаем бедой: играем дальше.
-            let _ = dec.try_seek(Duration::from_secs_f64(seek as f64 / f64::from(rate)));
-            // Кольцо пустое, колбэк сейчас позицию не двигает: пишем её сами.
-            ctrl.played.store(seek, Release);
-            ctrl.decoded.store(false, Release);
-            continue;
-        }
-        if buf.is_empty() {
-            if ctrl.decoded.load(Relaxed) {
-                // Трек декодирован целиком; ждём перемотки назад или конца.
-                nap();
-                continue;
-            }
-            buf.extend(dec.by_ref().take(CHUNK));
-            if buf.is_empty() {
-                ctrl.decoded.store(true, Release);
-                continue;
-            }
-        }
-        let pushed = tx.push_partial_slice(&buf).0.len();
-        buf.drain(..pushed);
-        if pushed == 0 {
-            // Кольцо полное: звук играет медленнее, чем мы декодируем.
-            nap();
-        }
-    }
+/// Что делать потоку декодера после шага.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Есть ещё работа: сразу следующий шаг.
+    Busy,
+    /// Ждать: кольцо полное, трек декодирован или колбэк ещё не ответил.
+    Wait(Duration),
+    /// Выйти; true — трек доиграл до конца.
+    Exit(bool),
 }
 
-/// Источник для микшера: отдаёт кадры из кольца, в паузе и при нехватке — тишину.
-/// Работает в звуковом колбэке, поэтому только атомики и кольцо без блокировок.
-struct Output {
-    rx: rtrb::Consumer<f32>,
+/// Декодер трека: читает источник и наполняет кольцо. Ждать сеть здесь можно.
+struct Decode<S: Source> {
+    src: UniformSourceIterator<S>,
+    tx: rtrb::Producer<f32>,
     ctrl: Arc<Control>,
-    channels: NonZero<u16>,
-    rate: NonZero<u32>,
+    rate: SampleRate,
+    buf: Vec<f32>,
+    /// Идёт перемотка на этот кадр: ждём, пока колбэк очистит кольцо.
+    seeking: Option<u64>,
+}
+
+impl<S: Source> Decode<S> {
+    fn new(
+        src: UniformSourceIterator<S>,
+        tx: rtrb::Producer<f32>,
+        ctrl: Arc<Control>,
+        rate: SampleRate,
+    ) -> Self {
+        Self {
+            src,
+            tx,
+            ctrl,
+            rate,
+            buf: Vec::with_capacity(CHUNK),
+            seeking: None,
+        }
+    }
+
+    /// true — трек доиграл до конца, false — его сменили или остановили.
+    fn run(&mut self) -> bool {
+        loop {
+            match self.step() {
+                Step::Busy => {}
+                Step::Wait(d) => std::thread::sleep(d),
+                Step::Exit(ended) => return ended,
+            }
+        }
+    }
+
+    fn step(&mut self) -> Step {
+        let ctrl = &*self.ctrl;
+        // Колбэк выбросил трек (или плеер закрыт): выходим, кольцо освободим мы.
+        if ctrl.stop.load(Acquire) || self.tx.is_abandoned() {
+            return Step::Exit(false);
+        }
+        if ctrl.ended.load(Acquire) {
+            return Step::Exit(true);
+        }
+        if let Some(target) = self.seeking {
+            if ctrl.flush.load(Acquire) {
+                return Step::Wait(NAP_SEEK);
+            }
+            // Кольцо пустое, колбэк сейчас позицию не двигает: пишем её сами.
+            // Не вышло перемотать — играем дальше с того же места.
+            let to = Duration::from_secs_f64(target as f64 / f64::from(self.rate.get()));
+            if self.src.try_seek(to).is_ok() {
+                ctrl.played.store(target, Relaxed);
+            }
+            self.seeking = None;
+            ctrl.seeking.store(false, Release);
+            return Step::Busy;
+        }
+        let target = ctrl.seek.swap(NO_SEEK, AcqRel);
+        if target != NO_SEEK {
+            // Сначала снять «декодирован до конца», потом просить очистить кольцо:
+            // иначе колбэк увидит пустое кольцо и законченный трек и решит, что всё.
+            ctrl.decoded.store(false, Release);
+            ctrl.flush.store(true, Release);
+            self.buf.clear();
+            self.seeking = Some(target);
+            return Step::Wait(NAP_SEEK);
+        }
+        if self.buf.is_empty() {
+            if ctrl.decoded.load(Relaxed) {
+                // Ждём перемотки назад, конца трека или смены.
+                return Step::Wait(NAP);
+            }
+            self.buf.extend(self.src.by_ref().take(CHUNK));
+            if self.buf.is_empty() {
+                ctrl.decoded.store(true, Release);
+                return Step::Busy;
+            }
+        }
+        let pushed = self.tx.push_partial_slice(&self.buf).0.len();
+        self.buf.drain(..pushed);
+        if pushed == 0 {
+            Step::Wait(NAP)
+        } else {
+            Step::Busy
+        }
+    }
+}
+
+/// Постоянный источник для микшера: отдаёт кадры текущего трека, в паузе, при
+/// нехватке и без трека — тишину. Работает в звуковом колбэке, поэтому только атомики
+/// и кольца без блокировок; память не выделяет и не освобождает.
+struct Output {
+    tracks: rtrb::Consumer<Track>,
+    trash: rtrb::Producer<Track>,
+    current: Option<Track>,
+    shared: Arc<Shared>,
+    channels: ChannelCount,
+    rate: SampleRate,
     /// Текущий кадр; семплы отдаются по одному, кадр берётся целиком, чтобы
     /// пауза или нехватка не перепутали левый и правый каналы.
     frame: [f32; MAX_CHANNELS],
     pos: usize,
-    volume: Arc<AtomicU32>,
-    ring: Arc<SampleRing>,
     batch: Vec<f32>,
-    on_end: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Output {
-    /// Взять следующий кадр. false — трек кончился или его сменили.
-    fn next_frame(&mut self) -> bool {
-        let ctrl = &*self.ctrl;
+    fn new(
+        tracks: rtrb::Consumer<Track>,
+        trash: rtrb::Producer<Track>,
+        shared: Arc<Shared>,
+        channels: ChannelCount,
+        rate: SampleRate,
+    ) -> Self {
+        Self {
+            tracks,
+            trash,
+            current: None,
+            shared,
+            channels,
+            rate,
+            frame: [0.0; MAX_CHANNELS],
+            pos: MAX_CHANNELS,
+            batch: Vec::with_capacity(TAP_MAX),
+        }
+    }
+
+    /// Отдать трек на освобождение потоку интерфейса.
+    fn retire(&mut self) {
+        if let Some(t) = self.current.take() {
+            // Очередь полная, только если интерфейс давно ничего не включал: тогда
+            // освободим здесь, это раз в жизни плеера.
+            let _ = self.trash.push(t);
+        }
+    }
+
+    fn next_frame(&mut self) {
+        let channels = usize::from(self.channels.get());
+        // Свежий трек из интерфейса заменяет текущий.
+        while let Ok(t) = self.tracks.pop() {
+            self.retire();
+            self.current = Some(t);
+        }
+        let silence = |frame: &mut [f32; MAX_CHANNELS]| frame[..channels].fill(0.0);
+        let Some(t) = &mut self.current else {
+            return silence(&mut self.frame);
+        };
+        let ctrl = &*t.ctrl;
         if ctrl.stop.load(Relaxed) {
-            return false;
+            self.retire();
+            return silence(&mut self.frame);
         }
         if ctrl.flush.load(Acquire) {
-            let n = self.rx.slots();
-            if let Ok(chunk) = self.rx.read_chunk(n) {
+            let n = t.rx.slots();
+            if let Ok(chunk) = t.rx.read_chunk(n) {
                 chunk.commit_all();
             }
             ctrl.flush.store(false, Release);
         }
-        let channels = usize::from(self.channels.get());
-        let frame = &mut self.frame[..channels];
+        let paused = ctrl.paused.load(Relaxed);
         // Сначала «декодер закончил», потом «что в кольце»: в обратном порядке можно
         // принять последний кусок трека за конец.
-        let decoded = ctrl.decoded.load(Acquire);
-        if ctrl.paused.load(Relaxed) || self.rx.slots() < channels {
-            if decoded && !ctrl.paused.load(Relaxed) {
-                if let Some(on_end) = self.on_end.take() {
-                    on_end();
-                }
-                return false;
+        let decoded = ctrl.decoded.load(Acquire) || t.rx.is_abandoned();
+        if paused || t.rx.slots() < channels {
+            if decoded && !paused && t.rx.slots() < channels {
+                ctrl.ended.store(true, Release);
+                self.retire();
             }
-            frame.fill(0.0);
-            return true;
+            return silence(&mut self.frame);
         }
-        let volume = f32::from_bits(self.volume.load(Relaxed));
+        let volume = f32::from_bits(self.shared.volume.load(Relaxed));
         let mut mono = 0.0;
-        for s in frame.iter_mut() {
-            let v = self.rx.pop().unwrap_or(0.0);
+        for s in &mut self.frame[..channels] {
+            let v = t.rx.pop().unwrap_or(0.0);
             mono += v;
             *s = v * volume;
         }
         ctrl.played.fetch_add(1, Relaxed);
-        self.batch.push(mono / channels as f32);
         // Спектр берёт звук до громкости: полоски не зависят от ползунка.
-        if self.batch.len() >= 256
-            && (self.ring.push(&self.batch, self.rate.get()) || self.batch.len() >= 4096)
-        {
-            self.batch.clear();
+        if self.shared.analyze.load(Relaxed) && self.batch.len() < TAP_MAX {
+            self.batch.push(mono / channels as f32);
+            if self.batch.len() >= TAP_BATCH && self.shared.ring.push(&self.batch, self.rate.get())
+            {
+                self.batch.clear();
+            }
         }
-        true
     }
 }
 
@@ -336,9 +499,7 @@ impl Iterator for Output {
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.pos >= usize::from(self.channels.get()) {
-            if !self.next_frame() {
-                return None;
-            }
+            self.next_frame();
             self.pos = 0;
         }
         let s = self.frame[self.pos];
@@ -351,13 +512,135 @@ impl Source for Output {
     fn current_span_len(&self) -> Option<usize> {
         None
     }
-    fn channels(&self) -> rodio::ChannelCount {
+    fn channels(&self) -> ChannelCount {
         self.channels
     }
-    fn sample_rate(&self) -> rodio::SampleRate {
+    fn sample_rate(&self) -> SampleRate {
         self.rate
     }
     fn total_duration(&self) -> Option<Duration> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rodio::buffer::SamplesBuffer;
+    use std::num::NonZero;
+
+    const CH: ChannelCount = NonZero::new(2).unwrap();
+    const RATE: SampleRate = NonZero::new(1000).unwrap();
+
+    /// Плеер без устройства: декодер и выход крутятся по очереди в одном потоке,
+    /// поэтому всё детерминировано.
+    struct Rig {
+        decode: Decode<SamplesBuffer>,
+        out: Output,
+        ctrl: Arc<Control>,
+    }
+
+    impl Rig {
+        /// Трек из `frames` стереокадров со значениями 1, 2, 3… (ноль — это тишина).
+        fn new(frames: usize) -> Self {
+            let samples: Vec<f32> = (1..=frames * 2).map(|i| i as f32).collect();
+            let src = UniformSourceIterator::new(SamplesBuffer::new(CH, RATE, samples), CH, RATE);
+            let (tx, rx) = rtrb::RingBuffer::new(64);
+            let ctrl = Arc::new(Control {
+                seek: AtomicU64::new(NO_SEEK),
+                ..Control::default()
+            });
+            let (mut tracks_tx, tracks_rx) = rtrb::RingBuffer::new(4);
+            let (trash_tx, _trash_rx) = rtrb::RingBuffer::new(8);
+            let shared = Arc::new(Shared {
+                volume: AtomicU32::new(1.0f32.to_bits()),
+                analyze: AtomicBool::new(false),
+                ring: SampleRing::default(),
+            });
+            assert!(
+                tracks_tx
+                    .push(Track {
+                        rx,
+                        ctrl: ctrl.clone()
+                    })
+                    .is_ok()
+            );
+            Self {
+                decode: Decode::new(src, tx, ctrl.clone(), RATE),
+                out: Output::new(tracks_rx, trash_tx, shared, CH, RATE),
+                ctrl,
+            }
+        }
+
+        /// Шаги декодера, пока он не начнёт ждать.
+        fn decode(&mut self) -> Step {
+            loop {
+                match self.decode.step() {
+                    Step::Busy => {}
+                    other => return other,
+                }
+            }
+        }
+
+        /// Следующие `n` семплов из выхода.
+        fn play(&mut self, n: usize) -> Vec<f32> {
+            self.out.by_ref().take(n).collect()
+        }
+    }
+
+    #[test]
+    fn plays_everything_then_ends_once() {
+        let mut rig = Rig::new(100);
+        let mut heard = Vec::new();
+        while !rig.ctrl.ended.load(Acquire) {
+            rig.decode();
+            heard.extend(rig.play(16).into_iter().filter(|&s| s != 0.0));
+        }
+        assert_eq!(heard, (1..=200).map(|i| i as f32).collect::<Vec<_>>());
+        assert_eq!(rig.decode(), Step::Exit(true));
+        assert!(
+            rig.play(4).iter().all(|&s| s == 0.0),
+            "после конца — тишина"
+        );
+    }
+
+    #[test]
+    fn seek_near_the_end_keeps_playing() {
+        let mut rig = Rig::new(20);
+        rig.decode();
+        // Декодер дошёл до конца, в кольце последние кадры.
+        assert!(rig.ctrl.decoded.load(Acquire));
+        rig.play(2);
+        rig.ctrl.seek.store(5, Release);
+        assert_eq!(rig.decode(), Step::Wait(NAP_SEEK));
+        // Колбэк очищает кольцо и пока молчит; конец трека он не объявляет.
+        assert_eq!(rig.play(2), [0.0, 0.0]);
+        assert!(!rig.ctrl.ended.load(Acquire));
+        rig.decode();
+        // Кадр 5 — это семплы 11 и 12.
+        assert_eq!(rig.play(2), [11.0, 12.0]);
+        assert_eq!(rig.ctrl.played.load(Relaxed), 6);
+    }
+
+    #[test]
+    fn pause_is_silence_that_keeps_the_place() {
+        let mut rig = Rig::new(20);
+        rig.decode();
+        rig.play(4);
+        rig.ctrl.paused.store(true, Relaxed);
+        assert_eq!(rig.play(6), [0.0; 6]);
+        assert_eq!(rig.ctrl.played.load(Relaxed), 2);
+        rig.ctrl.paused.store(false, Relaxed);
+        assert_eq!(rig.play(2), [5.0, 6.0]);
+    }
+
+    #[test]
+    fn stopped_track_goes_silent_without_ending() {
+        let mut rig = Rig::new(20);
+        rig.decode();
+        rig.ctrl.stop.store(true, Release);
+        assert_eq!(rig.play(4), [0.0; 4]);
+        assert_eq!(rig.decode(), Step::Exit(false));
+        assert!(!rig.ctrl.ended.load(Acquire));
     }
 }

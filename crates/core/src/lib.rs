@@ -11,6 +11,7 @@
 pub mod api;
 pub mod audio;
 pub mod auth;
+pub mod color;
 pub mod config;
 pub mod cover;
 mod error;

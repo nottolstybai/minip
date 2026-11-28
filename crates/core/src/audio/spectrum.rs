@@ -16,6 +16,10 @@ const FFT_SIZE: usize = 4096;
 /// от кодировщика, полоска там просто стоит на месте.
 const F_MIN: f32 = 40.0;
 const F_MAX: f32 = 15_000.0;
+/// Шкала частот — логарифм с «коленом»: `ln(1 + f/KNEE)`. Выше колена она почти
+/// логарифмическая, ниже — почти линейная, поэтому басовые полосы не уже двух бинов
+/// FFT и один басовый тон не зажигает пачку соседних полосок.
+const KNEE: f32 = 200.0;
 /// Громкость в дБ, которая соответствует пустой и полной полоске.
 const DB_FLOOR: f32 = -64.0;
 const DB_CEIL: f32 = -14.0;
@@ -65,14 +69,12 @@ impl SampleRing {
     }
 }
 
-/// Полоска: какие частоты FFT в неё попадают и наклон в дБ.
+/// Полоска: бины FFT `lo..hi` и наклон в дБ.
 #[derive(Clone, Copy)]
-enum Band {
-    /// Полоса шире одного бина: максимум по бинам `lo..hi`.
-    Bins { lo: usize, hi: usize, tilt: f32 },
-    /// Полоса уже бина (низкие частоты): значение между двумя соседними бинами,
-    /// чтобы один басовый бин не зажигал сразу несколько полосок.
-    Between { bin: usize, frac: f32, tilt: f32 },
+struct Band {
+    lo: usize,
+    hi: usize,
+    tilt: f32,
 }
 
 /// Считает высоты полосок (0..1) из последних семплов. Живёт в потоке интерфейса.
@@ -178,49 +180,36 @@ impl Spectrum {
         // Полная синусоида с окном Ханна даёт амплитуду FFT_SIZE/4; сравниваем квадраты,
         // чтобы не брать корень на каждом бине.
         let norm_sq = (4.0 / FFT_SIZE as f32).powi(2);
-        for (slot, band) in self.targets.iter_mut().zip(&self.bands) {
-            let (power, tilt) = match *band {
-                Band::Bins { lo, hi, tilt } => (
-                    self.output[lo..hi]
-                        .iter()
-                        .map(|c| c.norm_sqr())
-                        .fold(0.0f32, f32::max),
-                    tilt,
-                ),
-                Band::Between { bin, frac, tilt } => {
-                    let a = self.output[bin].norm();
-                    let b = self.output[bin + 1].norm();
-                    ((a + (b - a) * frac).powi(2), tilt)
-                }
-            };
-            let db = 10.0 * (power * norm_sq).max(1e-18).log10() + tilt;
+        for (slot, b) in self.targets.iter_mut().zip(&self.bands) {
+            let power = self.output[b.lo..b.hi]
+                .iter()
+                .map(|c| c.norm_sqr())
+                .fold(0.0f32, f32::max);
+            let db = 10.0 * (power * norm_sq).max(1e-18).log10() + b.tilt;
             *slot = ((db - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).clamp(0.0, 1.0);
         }
     }
 }
 
-/// Границы полос по логарифму частоты. Соседние полосы не делят бины между собой.
+/// Границы полос по шкале с коленом. Соседние полосы не делят бины между собой.
 fn layout(bars: usize, rate: f32, bins: usize) -> Vec<Band> {
     let f_max = F_MAX.min(rate / 2.0);
     let bin_hz = rate / FFT_SIZE as f32;
-    let edge = |i: usize| F_MIN * (f_max / F_MIN).powf(i as f32 / bars as f32) / bin_hz;
+    let (s0, s1) = ((F_MIN / KNEE).ln_1p(), (f_max / KNEE).ln_1p());
+    let hz = |i: usize| KNEE * (s0 + (s1 - s0) * i as f32 / bars as f32).exp_m1();
+    let mut lo = (hz(0) / bin_hz).round() as usize;
     (0..bars)
         .map(|i| {
-            let (b0, b1) = (edge(i), edge(i + 1));
-            let center = (b0 * b1).sqrt();
+            let hi = ((hz(i + 1) / bin_hz).round() as usize).clamp(lo + 1, bins);
             // Наклон +3 дБ на октаву: в музыке высоких частот меньше, без него справа пусто.
-            let tilt = 3.0 * (center * bin_hz / 1000.0).log2();
-            let (lo, hi) = (b0.round() as usize, (b1.round() as usize).min(bins));
-            if hi > lo {
-                Band::Bins { lo, hi, tilt }
-            } else {
-                let bin = (center.floor() as usize).min(bins - 2);
-                Band::Between {
-                    bin,
-                    frac: center - bin as f32,
-                    tilt,
-                }
-            }
+            let center = (hz(i) * hz(i + 1)).sqrt();
+            let band = Band {
+                lo: lo.min(bins - 1),
+                hi,
+                tilt: 3.0 * (center / 1000.0).log2(),
+            };
+            lo = hi;
+            band
         })
         .collect()
 }
@@ -247,25 +236,27 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn sine_lights_up_only_its_band() {
+    /// Сколько полосок горит ярче половины от чистого тона.
+    fn lit_by(hz: f32, bars: usize) -> Vec<usize> {
         let ring = SampleRing::default();
-        assert!(ring.push(&sine(1000.0, 44_100), 44_100));
-        let mut s = Spectrum::new(32);
+        assert!(ring.push(&sine(hz, 44_100), 44_100));
+        let mut s = Spectrum::new(bars);
         let levels = run(&mut s, &ring, 4).pop().unwrap();
-        let peak = levels
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap()
-            .0;
-        // 1 кГц на шкале 40 Гц..15 кГц из 32 полос: log(1000/40)/log(375)*32 ≈ 17.4.
-        assert_eq!(peak, 17, "{levels:?}");
-        assert!(levels[peak] > 0.5, "{levels:?}");
-        assert!(
-            levels[..10].iter().all(|&v| v < 0.05),
-            "бас должен молчать: {levels:?}"
-        );
+        (0..bars).filter(|&i| levels[i] > 0.5).collect()
+    }
+
+    #[test]
+    fn a_tone_lights_one_small_group_of_bars() {
+        // Тон зажигает 1–3 соседние полоски там, где ему место по шкале, и больше нигде:
+        // и в басу (где бины FFT шире полосок на логарифмической шкале), и в середине.
+        for (hz, near) in [(70.0, 1), (1000.0, 20)] {
+            let lit = lit_by(hz, 52);
+            assert!((1..=3).contains(&lit.len()), "{hz} Гц: {lit:?}");
+            assert!(
+                lit.iter().all(|&i| i.abs_diff(near) <= 2),
+                "{hz} Гц: {lit:?}"
+            );
+        }
     }
 
     #[test]
@@ -287,17 +278,5 @@ mod tests {
             "через секунду тишины всё опало: {:?}",
             frames[59]
         );
-    }
-
-    #[test]
-    fn low_bands_do_not_share_bins() {
-        let bands = layout(56, 44_100.0, FFT_SIZE / 2 + 1);
-        let mut prev_hi = 0;
-        for b in &bands {
-            if let Band::Bins { lo, hi, .. } = *b {
-                assert!(lo >= prev_hi && hi > lo);
-                prev_hi = hi;
-            }
-        }
     }
 }

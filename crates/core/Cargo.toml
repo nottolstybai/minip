@@ -16,5 +16,7 @@ base64 = "0.23"
 directories = "6"
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 rtrb = "0.4"
-realfft = "3.5"
+# Без SIMD-ускорения rustfft: FFT на 4096 точек — 9 мкс вместо 3, это 0,05% ядра
+# при 60 кадрах, а бинарник легче на 640 КБ.
+realfft = { version = "3.5", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }

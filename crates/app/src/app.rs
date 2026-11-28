@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc;
 use iced::futures::{SinkExt as _, StreamExt as _};
-use iced::widget::{image, operation};
-use iced::{Size, Subscription, Task, keyboard, window};
+use iced::widget::{image, operation, scrollable};
+use iced::{Size, Subscription, Task, event, keyboard, window};
 use yminip_core::api::{Api, WaveBatch};
-use yminip_core::audio::{Loaded, Player, Spectrum};
+use yminip_core::audio::{Loaded, Player};
 use yminip_core::auth::{self, DeviceCode, Poll};
 use yminip_core::cover::Cover;
 use yminip_core::model::Track;
@@ -16,49 +16,73 @@ use yminip_core::{Error, ErrorKind, Result, config};
 
 use crate::bg::{self, Slot};
 use crate::look::Look;
-
-use crate::view::{COLLAPSED, EXPANDED};
+use crate::view::{self, COLLAPSED, EXPANDED, LOGIN};
 
 pub const WIDTH: f32 = 440.0;
-pub const BARS: usize = 56;
-/// Частота кадров визуализатора.
-const FPS: u32 = 60;
+/// 52 полоски по 4 пикселя с зазором 4 ровно заполняют 412 пикселей ширины.
+pub const BARS: usize = 52;
+/// Частота смены цветов между треками и обновления подписи со временем.
+const FADE_FPS: u32 = 60;
+const CLOCK_FPS: u32 = 4;
 pub const SEARCH_ID: &str = "search";
+pub const LIST_ID: &str = "results";
 /// Сколько ждать после последней буквы, прежде чем искать.
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// «Назад» в первые секунды трека — на прошлый трек, дальше — в начало текущего.
 const PREV_RESTARTS_AFTER: Duration = Duration::from_secs(3);
+/// Сколько длится смена цветов между треками.
+const FADE: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Playback {
+    /// Ничего не играет: трек не выбран или очередь кончилась.
+    Idle,
+    /// Трек выбран, звук ещё грузится.
+    Loading,
+    Playing,
+    Paused,
+}
+
+/// Строка результата поиска, готовая к показу: строки считаются один раз на поиск,
+/// а не на каждом кадре.
+pub struct Row {
+    pub title: String,
+    pub artists: String,
+    pub length: String,
+}
 
 pub struct App {
     window: Option<window::Id>,
+    /// Окно на экране. Пока оно скрыто, кадров нет и спектр не считается.
+    visible: bool,
     events: Option<mpsc::UnboundedSender<Message>>,
     pub(crate) look: Look,
+    fade: Option<Fade>,
     pub(crate) api: Option<Api>,
     pub(crate) login: Login,
-    pub(crate) error: Option<String>,
+    pub(crate) error: Option<&'static str>,
 
     player: Option<Player>,
     /// Номер открытия звукового устройства: старые сообщения о его потере отбрасываются.
     player_seq: u64,
-    /// После переоткрытия устройства продолжить трек с этого места.
-    resume_at: Option<Duration>,
-    spectrum: Spectrum,
-    pub(crate) bars: Vec<f32>,
+    resume: Option<Resume>,
 
     pub(crate) expanded: bool,
     pub(crate) query: String,
     query_seq: u64,
     pub(crate) searching: bool,
     pub(crate) results: Vec<Track>,
+    pub(crate) rows: Vec<Row>,
     pub(crate) selected: Option<usize>,
+    list_offset: f32,
 
     pub(crate) queue: Vec<Track>,
     pub(crate) index: Option<usize>,
-    wave: Option<Wave>,
+    pub(crate) wave: Option<Wave>,
+    pub(crate) wave_starting: bool,
     /// Номер запуска трека: растёт с каждым треком, ответы для прошлых отбрасываются.
     seq: u64,
-    pub(crate) loading: bool,
-    pub(crate) paused: bool,
+    pub(crate) state: Playback,
     pub(crate) position: Duration,
     pub(crate) cover: Option<image::Handle>,
 }
@@ -66,25 +90,47 @@ pub struct App {
 #[derive(Default)]
 pub struct Login {
     pub code: Option<DeviceCode>,
-    pub since: Option<Instant>,
-    pub failed: Option<String>,
+    since: Option<Instant>,
+    /// Код получить не вышло.
+    pub failed: bool,
+    /// Страница входа открыта: ждём подтверждения.
+    pub opened: bool,
+    /// Сюда попали, потому что прошлый вход перестал действовать.
+    pub expired: bool,
+    /// Номер запроса кода: ответы на прошлые запросы отбрасываются.
+    seq: u64,
 }
 
-struct Wave {
+pub struct Wave {
     session: String,
     fetching: bool,
+}
+
+struct Fade {
+    from: Look,
+    to: Look,
+    start: Instant,
+}
+
+/// Продолжить трек с места после переоткрытия звукового устройства.
+struct Resume {
+    seq: u64,
+    at: Duration,
+    paused: bool,
 }
 
 #[derive(Clone)]
 pub enum Message {
     Opened(window::Id),
+    CloseRequested,
     Events(mpsc::UnboundedSender<Message>),
     Frame,
     Drag,
     Key(keyboard::Event),
+    Escape,
 
-    Code(Result<DeviceCode>),
-    Polled(Poll),
+    Code(u64, Result<DeviceCode>),
+    Polled(u64, Poll),
     OpenLogin,
     NewCode,
 
@@ -94,6 +140,8 @@ pub enum Message {
     Searched(u64, Result<Vec<Track>>),
     Submit,
     Pick(usize),
+    Hover(usize),
+    ListScrolled(f32),
 
     StartWave,
     WaveLoaded(Result<WaveBatch>),
@@ -111,38 +159,44 @@ pub enum Message {
 impl App {
     pub fn boot() -> (Self, Task<Message>) {
         let api = config::load_token().map(|t| Api::new(t.access));
-        let (_, open) = window::open(window_settings(COLLAPSED));
-        let start = if api.is_none() {
-            request_code()
+        let (_, open) = window::open(window_settings(if api.is_some() {
+            COLLAPSED
         } else {
-            Task::none()
-        };
-        let app = Self {
+            LOGIN
+        }));
+        let mut app = Self {
             window: None,
+            visible: true,
             events: None,
             look: Look::default(),
+            fade: None,
             api,
             login: Login::default(),
             error: None,
             player: None,
             player_seq: 0,
-            resume_at: None,
-            spectrum: Spectrum::new(BARS),
-            bars: vec![0.0; BARS],
+            resume: None,
             expanded: false,
             query: String::new(),
             query_seq: 0,
             searching: false,
             results: Vec::new(),
+            rows: Vec::new(),
             selected: None,
+            list_offset: 0.0,
             queue: Vec::new(),
             index: None,
             wave: None,
+            wave_starting: false,
             seq: 0,
-            loading: false,
-            paused: false,
+            state: Playback::Idle,
             position: Duration::ZERO,
             cover: None,
+        };
+        let start = if app.api.is_none() {
+            app.request_code()
+        } else {
+            Task::none()
         };
         (app, Task::batch([open.map(Message::Opened), start]))
     }
@@ -155,9 +209,29 @@ impl App {
         self.index.and_then(|i| self.queue.get(i))
     }
 
-    /// Играет ли что-то прямо сейчас (не пауза и не загрузка).
-    fn playing(&self) -> bool {
-        self.current().is_some() && !self.paused && !self.loading
+    /// Есть ли куда идти «вперёд»: в очереди или в волне, которая догрузит.
+    pub fn has_next(&self) -> bool {
+        self.index.is_some_and(|i| i + 1 < self.queue.len()) || self.wave.is_some()
+    }
+
+    /// Нужны ли кадры: окно видно и что-то движется.
+    pub fn player(&self) -> Option<&Player> {
+        self.player.as_ref()
+    }
+
+    /// Сколько раз в секунду нужны сообщения `Frame`: смена цветов идёт плавно,
+    /// подпись со временем достаточно обновлять несколько раз в секунду. Сам
+    /// визуализатор анимирует себя без сообщений (см. `widgets::Timeline`).
+    fn ticks(&self) -> Option<u32> {
+        if !self.visible {
+            None
+        } else if self.fade.is_some() {
+            Some(FADE_FPS)
+        } else if self.state == Playback::Playing {
+            Some(CLOCK_FPS)
+        } else {
+            None
+        }
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
@@ -166,6 +240,9 @@ impl App {
                 self.window = Some(id);
                 Task::batch([crate::sys::style_window(id), window::gain_focus(id)])
             }
+            // Пока нет трея, закрыть окно (Alt+F4) — значит выйти: иначе музыку
+            // не остановить ничем, кроме диспетчера задач.
+            Message::CloseRequested => iced::exit(),
             // Канал событий готов: теперь звуку есть куда сообщать о конце трека.
             Message::Events(tx) => {
                 self.events = Some(tx);
@@ -173,84 +250,58 @@ impl App {
                 Task::none()
             }
             Message::Frame => {
-                if let Some(p) = &self.player {
-                    self.bars
-                        .copy_from_slice(self.spectrum.update(&p.samples()));
-                    self.position = p.position();
-                }
+                self.frame();
                 Task::none()
             }
             Message::Drag => self.window.map_or_else(Task::none, window::drag),
             Message::Key(event) => self.key(event),
+            Message::Escape => self.escape(),
 
-            Message::Code(Ok(code)) => {
-                let copy = iced::clipboard::write(code.user_code.clone());
-                let poll = poll(code.clone());
-                self.login = Login {
-                    code: Some(code),
-                    since: Some(Instant::now()),
-                    failed: None,
-                };
-                Task::batch([copy, poll])
-            }
-            Message::Code(Err(e)) => {
-                self.login.failed = Some(e.to_string());
-                Task::none()
-            }
-            Message::NewCode => {
-                self.login = Login::default();
-                request_code()
-            }
+            Message::Code(seq, res) if seq == self.login.seq && self.api.is_none() => match res {
+                Ok(code) => {
+                    let copy = iced::clipboard::write(code.user_code.clone());
+                    let poll = poll(code.clone(), seq);
+                    self.login.code = Some(code);
+                    self.login.since = Some(Instant::now());
+                    Task::batch([copy, poll])
+                }
+                Err(e) => {
+                    log(&e);
+                    self.login.failed = true;
+                    Task::none()
+                }
+            },
+            Message::Code(..) => Task::none(),
+            Message::NewCode => self.request_code(),
             Message::OpenLogin => {
                 if let Some(code) = &self.login.code {
                     let _ = open::that_detached(&code.verification_url);
+                    self.login.opened = true;
                 }
                 Task::none()
             }
-            Message::Polled(Poll::SlowDown) => match &mut self.login.code {
-                Some(code) => {
-                    code.interval += Duration::from_secs(5);
-                    poll(code.clone())
-                }
-                None => Task::none(),
-            },
-            Message::Polled(Poll::Pending) => match (&self.login.code, self.login.since) {
-                (Some(code), Some(since)) if since.elapsed() < code.expires_in => {
-                    poll(code.clone())
-                }
-                // Код истёк: молча берём новый.
-                _ => request_code(),
-            },
-            Message::Polled(Poll::Done(token)) => {
-                if let Err(e) = config::save_token(&token) {
-                    self.error = Some(e.to_string());
-                }
-                self.api = Some(Api::new(token.access));
-                self.login = Login::default();
-                Task::none()
+            Message::Polled(seq, p) if seq == self.login.seq && self.api.is_none() => {
+                self.polled(p)
             }
-            Message::Polled(Poll::Failed(e)) => {
-                self.login.failed = Some(e);
-                Task::none()
-            }
+            Message::Polled(..) => Task::none(),
 
             Message::ToggleSearch => self.set_expanded(!self.expanded),
             Message::Query(q) => {
                 self.query = q;
                 self.query_seq += 1;
                 let seq = self.query_seq;
-                Task::perform(
-                    bg::run(|| {
-                        std::thread::sleep(DEBOUNCE);
-                        Ok(())
-                    }),
-                    move |_| Message::Debounced(seq),
-                )
+                let wait = bg::run(|| {
+                    std::thread::sleep(DEBOUNCE);
+                    Ok(())
+                });
+                Task::perform(wait, move |_| Message::Debounced(seq))
             }
             Message::Debounced(seq) if seq == self.query_seq => self.search(),
             Message::Debounced(_) => Task::none(),
             Message::Submit => match self.selected {
-                Some(i) if !self.searching => self.update(Message::Pick(i)),
+                Some(i) if !self.searching && i < self.results.len() => {
+                    self.update(Message::Pick(i))
+                }
                 _ => {
                     self.query_seq += 1;
                     self.search()
@@ -259,134 +310,252 @@ impl App {
             Message::Searched(seq, res) if seq == self.query_seq => {
                 self.searching = false;
                 match res {
-                    Ok(tracks) => {
-                        self.results = tracks.into_iter().filter(|t| t.available).collect();
-                        self.selected = (!self.results.is_empty()).then_some(0);
-                        self.error = None;
-                    }
-                    Err(e) => return self.fail(e),
+                    Ok(tracks) => self.set_results(tracks),
+                    Err(e) => self.fail(e),
                 }
-                Task::none()
             }
             Message::Searched(..) => Task::none(),
-            Message::Pick(i) => {
+            Message::Pick(i) if i < self.results.len() => {
                 self.queue = self.results.clone();
                 self.wave = None;
                 Task::batch([self.play_at(i), self.set_expanded(false)])
+            }
+            Message::Pick(_) => Task::none(),
+            Message::Hover(i) => {
+                self.selected = Some(i);
+                Task::none()
+            }
+            Message::ListScrolled(y) => {
+                self.list_offset = y;
+                Task::none()
             }
 
             Message::StartWave => {
                 let Some(api) = self.api.clone() else {
                     return Task::none();
                 };
+                self.wave_starting = true;
+                self.error = None;
                 Task::perform(bg::run(move || api.wave_start()), Message::WaveLoaded)
             }
-            Message::WaveLoaded(Ok(batch)) => {
-                self.wave = Some(Wave {
-                    session: batch.session_id,
-                    fetching: false,
-                });
-                self.queue = batch.tracks;
-                self.play_at(0)
-            }
-            Message::WaveMore(Ok(batch)) => {
-                if let Some(w) = &mut self.wave {
-                    w.fetching = false;
-                    self.queue.extend(batch.tracks);
-                }
-                Task::none()
-            }
-            Message::WaveLoaded(Err(e)) | Message::WaveMore(Err(e)) => {
-                if let Some(w) = &mut self.wave {
-                    w.fetching = false;
-                }
-                self.fail(e)
-            }
-            Message::Loaded(seq, slot) if seq == self.seq => {
-                self.loading = false;
-                let (Some(res), Some(p)) = (slot.take(), &self.player) else {
-                    return Task::none();
-                };
-                let events = self.events.clone();
-                let played = res.and_then(|loaded| {
-                    p.play(loaded, move || {
-                        if let Some(tx) = &events {
-                            let _ = tx.unbounded_send(Message::Ended(seq));
-                        }
-                    })
-                });
-                match played {
-                    Ok(()) => {
-                        if let Some(at) = self.resume_at.take() {
-                            p.seek(at);
-                            self.position = at;
-                        }
-                        self.paused = false;
-                        self.error = None;
-                        Task::none()
+            Message::WaveLoaded(res) => {
+                self.wave_starting = false;
+                match res {
+                    Ok(batch) => {
+                        self.wave = Some(Wave {
+                            session: batch.session_id,
+                            fetching: false,
+                        });
+                        self.queue = batch.tracks;
+                        self.play_at(0)
                     }
                     Err(e) => self.fail(e),
                 }
             }
+            Message::WaveMore(res) => {
+                let Some(w) = &mut self.wave else {
+                    return Task::none();
+                };
+                match res {
+                    Ok(batch) if batch.session_id == w.session => {
+                        w.fetching = false;
+                        // Очередь уже кончилась и ждала пакет: продолжаем.
+                        let waiting = self.state == Playback::Idle
+                            && self.index == Some(self.queue.len() - 1);
+                        self.queue.extend(batch.tracks);
+                        if waiting {
+                            self.advance()
+                        } else {
+                            Task::none()
+                        }
+                    }
+                    Ok(_) => Task::none(),
+                    // Не страшно: попробуем снова на следующем треке.
+                    Err(e) => {
+                        log(&e);
+                        w.fetching = false;
+                        Task::none()
+                    }
+                }
+            }
+            Message::Loaded(seq, slot) if seq == self.seq => self.loaded(seq, slot),
             Message::Loaded(..) => Task::none(),
-            Message::Cover(seq, Ok(cover)) if seq == self.seq => {
-                self.look = Look::from_palette(&cover.palette);
-                self.cover = Some(image::Handle::from_rgba(
-                    cover.width,
-                    cover.height,
-                    cover.rgba.clone(),
-                ));
+            Message::Cover(seq, res) if seq == self.seq => {
+                match res {
+                    Ok(cover) => {
+                        // Сообщение пришло в одном экземпляре: забираем RGBA без копии.
+                        let cover = Arc::try_unwrap(cover).unwrap_or_else(|c| (*c).clone());
+                        self.set_look(Look::from_palette(&cover.palette));
+                        self.cover = Some(image::Handle::from_rgba(
+                            cover.width,
+                            cover.height,
+                            cover.rgba,
+                        ));
+                    }
+                    Err(e) => {
+                        log(&e);
+                        self.reset_cover();
+                    }
+                }
                 Task::none()
             }
             Message::Cover(..) => Task::none(),
-            Message::Ended(seq) if seq == self.seq => self.next(),
+            Message::Ended(seq) if seq == self.seq => self.advance(),
             Message::Ended(_) => Task::none(),
             // Звуковое устройство пропало или сменилось (наушники): открываем заново
-            // и продолжаем трек с того же места.
+            // и продолжаем трек с того же места и в том же состоянии.
             Message::DeviceLost(seq) if seq == self.player_seq => {
-                let at = self.position;
+                let (at, paused) = (self.position, self.state == Playback::Paused);
                 self.open_player();
                 match self.index {
-                    Some(i) if self.player.is_some() => {
-                        self.resume_at = Some(at);
-                        self.play_at(i)
+                    Some(i) if self.player.is_some() && self.state != Playback::Idle => {
+                        let task = self.play_at(i);
+                        self.resume = Some(Resume {
+                            seq: self.seq,
+                            at,
+                            paused,
+                        });
+                        task
                     }
                     _ => Task::none(),
                 }
             }
             Message::DeviceLost(_) => Task::none(),
-            Message::Toggle => {
-                if let Some(p) = &self.player
-                    && self.current().is_some()
-                {
-                    self.paused = !self.paused;
-                    if self.paused { p.pause() } else { p.resume() }
-                }
-                Task::none()
-            }
-            Message::Next => self.next(),
-            Message::Prev => match (self.index, &self.player) {
-                (Some(i), Some(p)) if i > 0 && p.position() < PREV_RESTARTS_AFTER => {
-                    self.play_at(i - 1)
-                }
-                (Some(_), Some(p)) => {
-                    p.seek(Duration::ZERO);
-                    self.position = Duration::ZERO;
+            Message::Toggle => match self.state {
+                Playback::Playing | Playback::Paused => {
+                    let paused = self.state == Playback::Playing;
+                    if let Some(p) = &self.player {
+                        p.set_paused(paused);
+                    }
+                    self.state = if paused {
+                        Playback::Paused
+                    } else {
+                        Playback::Playing
+                    };
                     Task::none()
                 }
+                // Очередь кончилась — сыграть последний трек снова; ничего нет — волна.
+                Playback::Idle => match self.index {
+                    Some(i) => self.play_at(i),
+                    None => self.update(Message::StartWave),
+                },
+                Playback::Loading => Task::none(),
+            },
+            Message::Next => match self.index {
+                Some(i) if i + 1 < self.queue.len() => self.play_at(i + 1),
                 _ => Task::none(),
             },
+            Message::Prev => {
+                let Some(i) = self.index else {
+                    return Task::none();
+                };
+                let audible = matches!(self.state, Playback::Playing | Playback::Paused);
+                if i > 0 && !(audible && self.position >= PREV_RESTARTS_AFTER) {
+                    self.play_at(i - 1)
+                } else if audible {
+                    self.seek(Duration::ZERO);
+                    Task::none()
+                } else {
+                    self.play_at(i)
+                }
+            }
             Message::Seek(x) => {
-                if let (Some(p), Some(t)) = (&self.player, self.current()) {
+                if let Some(t) = self.current() {
                     let to = Duration::from_millis((t.duration_ms as f32 * x) as u64);
-                    p.seek(to);
-                    self.position = to;
+                    self.seek(to);
                 }
                 Task::none()
             }
         }
     }
 
+    fn frame(&mut self) {
+        if let Some(f) = &self.fade {
+            let t = (f.start.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
+            // Плавный старт и финиш.
+            self.look = f.from.mix(&f.to, t * t * (3.0 - 2.0 * t));
+            if t >= 1.0 {
+                self.fade = None;
+            }
+        }
+        if let Some(p) = &self.player
+            && self.state == Playback::Playing
+        {
+            self.position = p.position();
+        }
+    }
+
+    fn polled(&mut self, p: Poll) -> Task<Message> {
+        match p {
+            Poll::SlowDown => match &mut self.login.code {
+                Some(code) => {
+                    code.interval += Duration::from_secs(5);
+                    poll(code.clone(), self.login.seq)
+                }
+                None => Task::none(),
+            },
+            Poll::Pending => match (&self.login.code, self.login.since) {
+                (Some(code), Some(since)) if since.elapsed() < code.expires_in => {
+                    poll(code.clone(), self.login.seq)
+                }
+                // Код истёк: молча берём новый.
+                _ => self.request_code(),
+            },
+            Poll::Done(token) => {
+                if let Err(e) = config::save_token(&token) {
+                    log(&e);
+                }
+                self.api = Some(Api::new(token.access));
+                self.login = Login {
+                    seq: self.login.seq,
+                    ..Login::default()
+                };
+                self.resize()
+            }
+            Poll::Failed(e) => {
+                eprintln!("yminip: вход: {e}");
+                self.login.failed = true;
+                Task::none()
+            }
+        }
+    }
+
+    fn loaded(&mut self, seq: u64, slot: Slot<Result<Loaded>>) -> Task<Message> {
+        let (Some(res), Some(p)) = (slot.take(), &self.player) else {
+            return Task::none();
+        };
+        let events = self.events.clone();
+        let played = res.and_then(|loaded| {
+            p.play(loaded, move || {
+                if let Some(tx) = &events {
+                    let _ = tx.unbounded_send(Message::Ended(seq));
+                }
+            })
+        });
+        match played {
+            Ok(()) => {
+                self.state = Playback::Playing;
+                self.error = None;
+                if let Some(r) = self.resume.take_if(|r| r.seq == seq) {
+                    p.seek(r.at);
+                    self.position = r.at;
+                    if r.paused {
+                        p.set_paused(true);
+                        self.state = Playback::Paused;
+                    }
+                }
+                Task::none()
+            }
+            Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
+            Err(e) => {
+                log(&e);
+                self.error = Some("Трек не загрузился, включаю следующий");
+                self.advance()
+            }
+        }
+    }
+
+    /// Клавиши, которые не забрал виджет (поле поиска).
     fn key(&mut self, event: keyboard::Event) -> Task<Message> {
         use keyboard::key::Named;
         let keyboard::Event::KeyPressed {
@@ -399,20 +568,17 @@ impl App {
             return Task::none();
         };
         match key.as_ref() {
-            keyboard::Key::Named(Named::Escape) if self.expanded => self.set_expanded(false),
-            // Пока нет горячей клавиши и трея, Esc в свёрнутом виде закрывает приложение.
-            keyboard::Key::Named(Named::Escape) => iced::exit(),
-            keyboard::Key::Named(Named::Space) if !self.expanded => self.update(Message::Toggle),
-            keyboard::Key::Named(Named::ArrowDown) if self.expanded => {
-                self.selected = Some(
-                    self.selected
-                        .map_or(0, |i| (i + 1).min(self.results.len().saturating_sub(1))),
-                );
-                Task::none()
+            keyboard::Key::Named(Named::Space) if !self.expanded && self.api.is_some() => {
+                self.update(Message::Toggle)
             }
-            keyboard::Key::Named(Named::ArrowUp) if self.expanded => {
-                self.selected = self.selected.map(|i| i.saturating_sub(1));
-                Task::none()
+            keyboard::Key::Named(Named::ArrowDown) if self.expanded && !self.results.is_empty() => {
+                self.select(
+                    self.selected
+                        .map_or(0, |i| (i + 1).min(self.results.len() - 1)),
+                )
+            }
+            keyboard::Key::Named(Named::ArrowUp) if self.expanded && !self.results.is_empty() => {
+                self.select(self.selected.map_or(0, |i| i.saturating_sub(1)))
             }
             // Начал печатать в свёрнутом виде — открываем поиск с этой буквой.
             _ if !self.expanded && self.api.is_some() && !modifiers.command() => {
@@ -431,12 +597,66 @@ impl App {
         }
     }
 
+    fn escape(&mut self) -> Task<Message> {
+        if self.expanded {
+            self.set_expanded(false)
+        } else {
+            // Пока нет горячей клавиши и трея, Esc в свёрнутом виде закрывает приложение.
+            iced::exit()
+        }
+    }
+
+    /// Выбрать строку результатов и прокрутить список так, чтобы она была видна.
+    fn select(&mut self, i: usize) -> Task<Message> {
+        self.selected = Some(i);
+        let top = i as f32 * view::ROW_PITCH;
+        let bottom = top + view::ROW_H;
+        let offset = if top < self.list_offset {
+            top
+        } else if bottom > self.list_offset + view::LIST_H {
+            bottom - view::LIST_H
+        } else {
+            return Task::none();
+        };
+        self.list_offset = offset;
+        operation::scroll_to(
+            LIST_ID,
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(offset),
+            },
+        )
+    }
+
+    fn set_results(&mut self, tracks: Vec<Track>) -> Task<Message> {
+        self.results = tracks.into_iter().filter(|t| t.available).collect();
+        self.rows = self
+            .results
+            .iter()
+            .map(|t| Row {
+                title: t.title.clone(),
+                artists: t.artists_line(),
+                length: view::clock(Duration::from_millis(t.duration_ms)),
+            })
+            .collect();
+        self.selected = (!self.results.is_empty()).then_some(0);
+        self.list_offset = 0.0;
+        self.error = None;
+        operation::scroll_to(
+            LIST_ID,
+            scrollable::AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            },
+        )
+    }
+
     /// Открыть звуковое устройство. Сообщение о его потере придёт с текущим номером.
     fn open_player(&mut self) {
         self.player_seq += 1;
         let seq = self.player_seq;
         let events = self.events.clone();
-        let lost = move |_: String| {
+        let lost = move || {
             if let Some(tx) = &events {
                 let _ = tx.unbounded_send(Message::DeviceLost(seq));
             }
@@ -444,33 +664,53 @@ impl App {
         // Старый плеер выбрасываем до открытия нового: он держит устройство.
         self.player = None;
         match Player::new(lost) {
-            Ok(p) => self.player = Some(p),
-            Err(e) => self.error = Some(e.to_string()),
+            Ok(p) => {
+                p.set_analysis(self.visible);
+                self.player = Some(p);
+            }
+            Err(e) => self.error = Some(human(&e)),
         }
     }
 
-    /// Показать ошибку. Если токен больше не действует, вернуться ко входу.
+    /// Показать ошибку. Если вход больше не действует, вернуться к нему.
     fn fail(&mut self, e: Error) -> Task<Message> {
-        if e.kind == ErrorKind::Auth {
-            config::clear_token();
-            self.api = None;
-            self.error = None;
-            self.login = Login::default();
-            return Task::batch([self.set_expanded(false), request_code()]);
+        log(&e);
+        if e.kind != ErrorKind::Auth {
+            self.error = Some(human(&e));
+            return Task::none();
         }
-        self.error = Some(e.to_string());
-        Task::none()
+        config::clear_token();
+        self.api = None;
+        self.error = None;
+        self.expanded = false;
+        if let Some(p) = &self.player {
+            p.stop();
+        }
+        self.state = Playback::Idle;
+        self.queue.clear();
+        self.index = None;
+        self.wave = None;
+        self.cover = None;
+        self.look = Look::default();
+        self.fade = None;
+        let code = self.request_code();
+        self.login.expired = true;
+        Task::batch([self.resize(), code])
+    }
+
+    fn request_code(&mut self) -> Task<Message> {
+        self.login = Login {
+            seq: self.login.seq + 1,
+            expired: self.login.expired,
+            ..Login::default()
+        };
+        let seq = self.login.seq;
+        Task::perform(bg::run(auth::request_code), move |r| Message::Code(seq, r))
     }
 
     fn set_expanded(&mut self, expanded: bool) -> Task<Message> {
         self.expanded = expanded;
-        let Some(id) = self.window else {
-            return Task::none();
-        };
-        let resize = window::resize(
-            id,
-            Size::new(WIDTH, if expanded { EXPANDED } else { COLLAPSED }),
-        );
+        let resize = self.resize();
         if expanded {
             Task::batch([
                 resize,
@@ -482,10 +722,25 @@ impl App {
         }
     }
 
+    /// Подогнать высоту окна под то, что в нём показано.
+    fn resize(&self) -> Task<Message> {
+        let Some(id) = self.window else {
+            return Task::none();
+        };
+        let height = match (self.api.is_some(), self.expanded) {
+            (false, _) => LOGIN,
+            (true, true) => EXPANDED,
+            (true, false) => COLLAPSED,
+        };
+        window::resize(id, Size::new(WIDTH, height))
+    }
+
     fn search(&mut self) -> Task<Message> {
         let q = self.query.trim().to_string();
         let Some(api) = self.api.clone().filter(|_| !q.is_empty()) else {
+            self.searching = false;
             self.results.clear();
+            self.rows.clear();
             self.selected = None;
             return Task::none();
         };
@@ -496,15 +751,29 @@ impl App {
         })
     }
 
+    fn seek(&mut self, to: Duration) {
+        if let Some(p) = &self.player
+            && matches!(self.state, Playback::Playing | Playback::Paused)
+        {
+            p.seek(to);
+            self.position = to;
+        }
+    }
+
     fn play_at(&mut self, i: usize) -> Task<Message> {
         let (Some(api), Some(track)) = (self.api.clone(), self.queue.get(i).cloned()) else {
             return Task::none();
         };
+        // Старый трек замолкает сразу, а не доигрывает, пока грузится новый.
+        if let Some(p) = &self.player {
+            p.stop();
+        }
         self.index = Some(i);
         self.seq += 1;
         let seq = self.seq;
-        self.loading = true;
+        self.state = Playback::Loading;
         self.position = Duration::ZERO;
+        self.resume = None;
         let id = track.id.clone();
         let load = Task::perform(
             bg::run(move || Player::load(&api.stream(&id)?.url)),
@@ -515,15 +784,25 @@ impl App {
                 bg::run(move || yminip_core::cover::load(&url).map(Arc::new)),
                 move |r| Message::Cover(seq, r),
             ),
-            None => Task::none(),
+            None => {
+                self.reset_cover();
+                Task::none()
+            }
         };
         Task::batch([load, cover, self.wave_refill()])
     }
 
-    fn next(&mut self) -> Task<Message> {
+    /// Следующий трек, а если очередь кончилась — тишина (волна догрузит и продолжит).
+    fn advance(&mut self) -> Task<Message> {
         match self.index {
             Some(i) if i + 1 < self.queue.len() => self.play_at(i + 1),
-            _ => Task::none(),
+            _ => {
+                if let Some(p) = &self.player {
+                    p.stop();
+                }
+                self.state = Playback::Idle;
+                self.wave_refill()
+            }
         }
     }
 
@@ -548,28 +827,82 @@ impl App {
         )
     }
 
+    fn reset_cover(&mut self) {
+        self.cover = None;
+        self.set_look(Look::default());
+    }
+
+    /// Сменить цвета: плавно, если окно видно, иначе сразу.
+    fn set_look(&mut self, to: Look) {
+        if to == self.look {
+            return;
+        }
+        if self.visible {
+            self.fade = Some(Fade {
+                from: self.look.clone(),
+                to,
+                start: Instant::now(),
+            });
+        } else {
+            self.look = to;
+            self.fade = None;
+        }
+    }
+
     pub fn subscription(&self) -> Subscription<Message> {
-        let animating = self.playing() || self.bars.iter().any(|&b| b > 0.0);
         Subscription::batch([
             Subscription::run(events),
-            keyboard::listen().map(Message::Key),
-            if animating {
-                Subscription::run_with(FPS, ticker)
-            } else {
-                Subscription::none()
+            event::listen_with(on_event),
+            window::close_requests().map(|_| Message::CloseRequested),
+            match self.ticks() {
+                Some(fps) => Subscription::run_with(fps, ticker),
+                None => Subscription::none(),
             },
         ])
     }
 
     pub fn view(&self, _: window::Id) -> iced::Element<'_, Message> {
-        crate::view::root(self)
+        view::root(self)
     }
 }
 
-/// Кадры визуализатора по своему таймеру, а не по частоте монитора: звук обновляет
-/// спектр ~100 раз в секунду, и 240 кадров на 240-герцовом мониторе тратят вчетверо
-/// больше процессора, почти ничего не добавляя на экране. Сглаживание полосок
-/// считается по времени, так что на любой частоте они двигаются одинаково.
+/// Esc и стрелки нужны всегда, даже когда фокус в поле поиска (оно забирает их себе);
+/// остальные клавиши — только те, что не забрал виджет.
+fn on_event(event: iced::Event, status: event::Status, _: window::Id) -> Option<Message> {
+    use keyboard::key::Named;
+    let iced::Event::Keyboard(e) = event else {
+        return None;
+    };
+    match &e {
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::Escape),
+            ..
+        } => Some(Message::Escape),
+        keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown),
+            ..
+        } => Some(Message::Key(e)),
+        _ if status == event::Status::Ignored => Some(Message::Key(e)),
+        _ => None,
+    }
+}
+
+/// Ошибка для человека. Подробности — в лог.
+fn human(e: &Error) -> &'static str {
+    match e.kind {
+        ErrorKind::Network => "Нет связи с Яндекс Музыкой",
+        ErrorKind::Server => "Яндекс Музыка не ответила. Попробуй ещё раз",
+        ErrorKind::Audio => "Не получается включить звук. Проверь устройство вывода",
+        ErrorKind::Auth => "Вход истёк, войди заново",
+        ErrorKind::Other => "Что-то пошло не так",
+    }
+}
+
+fn log(e: &Error) {
+    eprintln!("yminip: {e}");
+}
+
+/// Сообщения `Frame` с частотой `fps`, пока подписка жива.
 fn ticker(fps: &u32) -> impl iced::futures::Stream<Item = Message> + use<> {
     let period = Duration::from_secs_f64(1.0 / f64::from(*fps));
     iced::stream::channel(1, async move |mut out| {
@@ -599,8 +932,8 @@ fn ticker(fps: &u32) -> impl iced::futures::Stream<Item = Message> + use<> {
     })
 }
 
-/// Канал для событий не из интерфейса: конец трека из звукового потока,
-/// дальше — горячая клавиша и трей.
+/// Канал для событий не из интерфейса: конец трека и потеря устройства из звукового
+/// потока, дальше — горячая клавиша и трей.
 fn events() -> impl iced::futures::Stream<Item = Message> {
     iced::stream::channel(16, async |mut out| {
         let (tx, mut rx) = mpsc::unbounded();
@@ -611,18 +944,14 @@ fn events() -> impl iced::futures::Stream<Item = Message> {
     })
 }
 
-fn request_code() -> Task<Message> {
-    Task::perform(bg::run(auth::request_code), Message::Code)
-}
-
-fn poll(code: DeviceCode) -> Task<Message> {
-    Task::perform(
-        bg::run(move || {
-            std::thread::sleep(code.interval);
-            Ok(auth::poll(&code))
-        }),
-        |r| Message::Polled(r.unwrap_or_else(|e| Poll::Failed(e.to_string()))),
-    )
+fn poll(code: DeviceCode, seq: u64) -> Task<Message> {
+    let wait = bg::run(move || {
+        std::thread::sleep(code.interval);
+        Ok(auth::poll(&code))
+    });
+    Task::perform(wait, move |r| {
+        Message::Polled(seq, r.unwrap_or_else(|e| Poll::Failed(e.to_string())))
+    })
 }
 
 fn window_settings(height: f32) -> window::Settings {

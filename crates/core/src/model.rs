@@ -30,6 +30,14 @@ impl Track {
         self.artists.join(", ")
     }
 
+    /// Не больше `n` исполнителей, остальные — числом: «A, B и ещё 2».
+    pub fn artists_short(&self, n: usize) -> String {
+        match self.artists.len() {
+            len if len <= n => self.artists_line(),
+            len => format!("{} и ещё {}", self.artists[..n].join(", "), len - n),
+        }
+    }
+
     /// Адрес обложки размером `size`×`size` пикселей.
     pub fn cover_url(&self, size: u32) -> Option<String> {
         let uri = self.cover_uri.as_deref()?;
@@ -41,23 +49,14 @@ impl Track {
     }
 
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
-        // id приходит то строкой, то числом.
-        let id = match v.get("id")? {
-            Value::String(s) => s.clone(),
-            Value::Number(n) => n.to_string(),
-            _ => return None,
-        };
-        let album_id = v.pointer("/albums/0/id").and_then(|a| match a {
-            Value::String(s) => Some(s.clone()),
-            Value::Number(n) => Some(n.to_string()),
-            _ => None,
-        });
+        let id = id_of(v.get("id")?)?;
+        let album_id = v.pointer("/albums/0/id").and_then(id_of);
         let artists = v
             .get("artists")
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
-                    .filter_map(|x| x.get("name")?.as_str().map(String::from))
+                    .filter_map(|x| x.get("name")?.as_str().map(tidy))
                     .collect()
             })
             .unwrap_or_default();
@@ -70,11 +69,7 @@ impl Track {
         Some(Self {
             id,
             album_id,
-            title: v
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            title: tidy(v.get("title").and_then(Value::as_str).unwrap_or_default()),
             version: v
                 .get("version")
                 .and_then(Value::as_str)
@@ -88,6 +83,20 @@ impl Track {
     }
 }
 
+/// id в ответах Яндекса приходит то строкой, то числом.
+pub(crate) fn id_of(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Схлопнуть пробелы: в каталоге встречается «Missy  Elliott».
+fn tidy(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[derive(Debug, Clone)]
 pub struct Account {
     pub uid: String,
@@ -98,7 +107,7 @@ pub struct Account {
 
 /// Прямая ссылка на аудио.
 #[derive(Debug, Clone)]
-pub struct Stream {
+pub struct StreamInfo {
     pub url: String,
     pub codec: String,
     pub bitrate_kbps: u32,

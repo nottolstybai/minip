@@ -27,38 +27,37 @@ pub const ANDROID_CLIENT: &str = "YandexMusicAndroid/24023621";
 /// Заголовок клиента для сессий «Моей волны»: их сервер отдаёт десктопному клиенту.
 pub const DESKTOP_CLIENT: &str = "YandexMusicDesktopAppWindows/5.126.1";
 
-/// Один агент на всё приложение: он держит пул соединений.
+/// Общие настройки агентов.
+fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        // Так и по умолчанию, но явно: при редиректе токен не уходит на чужой хост.
+        .redirect_auth_headers(RedirectAuthHeaders::Never)
+        .user_agent(format!("{}/{}", crate::APP_NAME, env!("CARGO_PKG_VERSION")))
+}
+
+/// Агент для API: ответы небольшие, весь запрос укладывается в 30 секунд.
 pub fn agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
+        config()
             .timeout_global(Some(Duration::from_secs(30)))
             // Ответы 4xx/5xx читаем сами: в них JSON с описанием ошибки.
             .http_status_as_error(false)
-            // Чтение тела, а не весь запрос: длинный ответ не обрывается, а мёртвое
-            // соединение не висит вечно.
-            .timeout_per_read(Some(Duration::from_secs(15)))
-            // Так по умолчанию, но явно: при редиректе токен не уходит на чужой хост.
-            .redirect_auth_headers(RedirectAuthHeaders::Never)
-            .user_agent(format!("{}/{}", crate::APP_NAME, env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent()
     })
 }
 
 /// Агент для скачивания аудио: без общего таймаута (трек качается дольше 30 секунд),
-/// но с таймаутом на первый ответ сервера.
+/// но с таймаутом на ответ сервера и на каждое чтение тела: без него оборванное
+/// соединение (смена Wi-Fi, сон) вешает загрузку навсегда.
 pub fn media_agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
-        Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
+        config()
             .timeout_recv_response(Some(Duration::from_secs(15)))
-            // Без этого оборванное соединение (смена Wi-Fi, сон) вешает загрузку навсегда.
             .timeout_per_read(Some(Duration::from_secs(15)))
-            .redirect_auth_headers(RedirectAuthHeaders::Never)
-            .user_agent(format!("{}/{}", crate::APP_NAME, env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent()
     })

@@ -35,6 +35,7 @@ fn main() -> iced::Result {
             text_color: app.look().text,
         })
         .subscription(app::App::subscription)
+        .executor::<bg::Executor>()
         .font(include_bytes!("../assets/fonts/Onest.ttf").as_slice())
         .default_font(look::FONT)
         .run()

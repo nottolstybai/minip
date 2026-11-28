@@ -24,6 +24,11 @@ pub struct Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Начало длинного ответа сервера для сообщения об ошибке.
+pub(crate) fn short(s: &str) -> String {
+    s.chars().take(200).collect()
+}
+
 impl Error {
     pub fn new(kind: ErrorKind, msg: impl Into<String>) -> Self {
         Self {

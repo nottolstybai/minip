@@ -137,7 +137,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
         stream.bitrate_kbps
     );
 
-    let player = yminip_core::audio::Player::new(|e| eprintln!("звук: {e}"))?;
+    let player = yminip_core::audio::Player::new(|| eprintln!("звук: устройство пропало"))?;
     let t0 = Instant::now();
     let loaded = yminip_core::audio::Player::load(&stream.url)?;
     println!("загрузка до старта: {} мс", t0.elapsed().as_millis());
@@ -155,7 +155,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     loop {
         std::thread::sleep(Duration::from_millis(16));
         let bars: String = spectrum
-            .update(&ring)
+            .update(ring)
             .iter()
             .map(|v| BLOCKS[((v * 7.99) as usize).min(7)])
             .collect();

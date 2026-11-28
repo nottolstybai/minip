@@ -1,5 +1,6 @@
 //! Обложка трека и цвета для интерфейса, взятые из неё.
 
+use crate::color::{hsl, hsl_to_rgb, hsv};
 use crate::{Error, Result};
 
 /// Цвета из обложки (sRGB).
@@ -98,6 +99,11 @@ fn palette(rgba: &[u8]) -> Palette {
         picked.push(i);
     }
 
+    // Фон берёт оттенок главного цвета, а не среднего: среднее у ярких обложек грязное.
+    let base = picked
+        .first()
+        .map_or(average, |&i| bins[i].1.map(|c| c / bins[i].0));
+    let background = adjust(base, 0.0..=0.3, 0.1..=0.1);
     let accents: Vec<[u8; 3]> = if picked.is_empty() {
         // Обложка без ярких цветов: светлый оттенок её среднего цвета.
         vec![adjust(average, 0.0..=0.1, 0.78..=0.78)]
@@ -107,14 +113,55 @@ fn palette(rgba: &[u8]) -> Palette {
             .map(|&i| adjust(bins[i].1.map(|c| c / bins[i].0), 0.55..=1.0, 0.6..=0.72))
             .collect()
     };
-    // Фон берёт оттенок главного цвета, а не среднего: среднее у ярких обложек грязное.
-    let base = picked
-        .first()
-        .map_or(average, |&i| bins[i].1.map(|c| c / bins[i].0));
+    let accents = accents
+        .into_iter()
+        .map(|a| readable(a, background))
+        .collect();
     Palette {
         accents,
-        background: adjust(base, 0.0..=0.3, 0.1..=0.1),
+        background,
     }
+}
+
+/// Контраст акцента с фоном по WCAG. Светлота HSL не равна видимой яркости: при одной
+/// и той же светлоте синий тонет в тёмном фоне (2,7:1), а жёлтый слепит (15:1).
+const CONTRAST: std::ops::RangeInclusive<f32> = 6.0..=12.5;
+
+/// Двигать светлоту акцента, пока контраст с фоном не попадёт в [`CONTRAST`].
+/// Оттенок и насыщенность не меняются.
+fn readable(accent: [u8; 3], background: [u8; 3]) -> [u8; 3] {
+    let bg = luminance(background);
+    let (h, s, mut l) = hsl(accent.map(|c| c as f32 / 255.0));
+    let mut out = accent;
+    for _ in 0..50 {
+        let ratio = contrast(luminance(out), bg);
+        if ratio < *CONTRAST.start() && l < 0.98 {
+            l += 0.02;
+        } else if ratio > *CONTRAST.end() && l > 0.3 {
+            l -= 0.02;
+        } else {
+            break;
+        }
+        out = hsl_to_rgb(h, s, l).map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+    }
+    out
+}
+
+/// Относительная яркость по WCAG 2.
+fn luminance(c: [u8; 3]) -> f32 {
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+}
+
+fn contrast(a: f32, b: f32) -> f32 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// Привести цвет к нужным насыщенности и светлоте (HSL), сохранив оттенок.
@@ -130,55 +177,6 @@ fn adjust(
         light.clamp(*l.start(), *l.end()),
     )
     .map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
-}
-
-fn hsv([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
-    let max = r.max(g).max(b);
-    let d = max - r.min(g).min(b);
-    let s = if max > 0.0 { d / max } else { 0.0 };
-    (hue(r, g, b, max, d), s, max)
-}
-
-fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let d = max - min;
-    let l = (max + min) / 2.0;
-    let s = if d == 0.0 {
-        0.0
-    } else {
-        d / (1.0 - (2.0 * l - 1.0).abs())
-    };
-    (hue(r, g, b, max, d), s, l)
-}
-
-fn hue(r: f32, g: f32, b: f32, max: f32, d: f32) -> f32 {
-    if d == 0.0 {
-        return 0.0;
-    }
-    let h = if max == r {
-        (g - b) / d % 6.0
-    } else if max == g {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
-    };
-    (h * 60.0).rem_euclid(360.0)
-}
-
-fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
-    let m = l - c / 2.0;
-    let (r, g, b) = match (h / 60.0) as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    [r + m, g + m, b + m]
 }
 
 #[cfg(test)]
@@ -212,18 +210,31 @@ mod tests {
             (220.0..=250.0).contains(&hue_of(p.accents[1])),
             "второй синий: {p:?}"
         );
-        // Акценты светлые, фон тёмный.
-        for a in &p.accents {
-            assert!(hsl(a.map(|x| x as f32 / 255.0)).2 >= 0.59, "{a:?}");
-        }
         assert!(p.background.iter().all(|&c| c < 50), "{:?}", p.background);
+    }
+
+    #[test]
+    fn accents_are_readable_on_any_hue() {
+        // Чистые цвета: у них светлота одна, а видимая яркость отличается в разы.
+        for c in [
+            [255, 0, 0],
+            [255, 255, 0],
+            [0, 255, 0],
+            [0, 255, 255],
+            [0, 0, 255],
+            [255, 0, 255],
+        ] {
+            let p = palette(&image(&vec![c; 100]));
+            let ratio = contrast(luminance(p.accents[0]), luminance(p.background));
+            assert!(CONTRAST.contains(&ratio), "{c:?} → {p:?}: {ratio:.2}");
+        }
     }
 
     #[test]
     fn grey_cover_gets_one_neutral_accent() {
         let p = palette(&image(&vec![[90, 90, 95]; 500]));
         assert_eq!(p.accents.len(), 1);
-        let (_, s, l) = hsl(p.accents[0].map(|x| x as f32 / 255.0));
-        assert!(s <= 0.11 && l > 0.7, "{p:?}");
+        let (_, s, _) = hsl(p.accents[0].map(|x| x as f32 / 255.0));
+        assert!(s <= 0.11, "{p:?}");
     }
 }

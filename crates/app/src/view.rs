@@ -1,45 +1,70 @@
 //! Как выглядит окно: вход, мини-бар и поиск.
 
+use std::f32::consts::FRAC_PI_2;
 use std::time::Duration;
 
 use iced::widget::{
-    Canvas, Space, button, column, container, image, mouse_area, row, scrollable, text, text_input,
+    Canvas, Space, button, column, container, image, mouse_area, row, scrollable, stack, text,
+    text_input,
 };
-use iced::{Alignment, Border, Color, Element, Length, Padding, border};
+use iced::{
+    Alignment, Background, Border, Color, Element, Gradient, Length, Padding, Pixels, Radians,
+    alignment, border, gradient,
+};
 
-use crate::app::{App, Message, SEARCH_ID};
-use crate::look::{Look, MEDIUM};
+use crate::app::{App, LIST_ID, Message, Playback, Row, SEARCH_ID};
+use crate::look::{self, Look, MEDIUM, size};
 use crate::widgets::{Icon, IconPaint, Timeline};
 
-// Размеры мини-бара. Высота окна считается из них же: иначе нижний ряд
-// сплющивается, если окно хоть на пиксель ниже содержимого.
+// Размеры. Высота окна считается из них же: иначе нижний ряд сплющивается,
+// если окно хоть на пиксель ниже содержимого.
 const PAD: f32 = 14.0;
-const COVER: f32 = 52.0;
-const TIMELINE: f32 = 32.0;
-/// Кнопка-иконка: 18 + отступы по 6.
-const BUTTON: f32 = 30.0;
-const GAP_TOP: f32 = 10.0;
+const PAD_BOTTOM: f32 = 10.0;
+const COVER: f32 = 44.0;
+const GAP_TOP: f32 = 12.0;
+const TIMELINE: f32 = 48.0;
 const GAP_BOTTOM: f32 = 6.0;
-const SEARCH_GAP: f32 = 14.0;
-/// Высота поиска под мини-баром: поле и шесть строк результатов.
-const SEARCH: f32 = 300.0;
-
-pub const COLLAPSED: f32 = PAD * 2.0 + COVER + GAP_TOP + TIMELINE + GAP_BOTTOM + BUTTON;
-pub const EXPANDED: f32 = COLLAPSED + SEARCH_GAP + SEARCH;
-
-const ERROR: Color = Color::from_rgb(1.0, 0.54, 0.48);
+const ICON: f32 = 18.0;
+const PLAY: f32 = 26.0;
+const BUTTON_PAD: f32 = 6.0;
+const BUTTON: f32 = ICON + 2.0 * BUTTON_PAD;
+const SEARCH_GAP: f32 = 12.0;
+/// Поле поиска: строка 20 и отступы по 9.
+const INPUT_LINE: f32 = 20.0;
+const INPUT: f32 = INPUT_LINE + 18.0;
+const LIST_GAP: f32 = 8.0;
+pub const ROW_H: f32 = 46.0;
+const ROW_GAP: f32 = 2.0;
+pub const ROW_PITCH: f32 = ROW_H + ROW_GAP;
+/// Список показывает пять строк.
+pub const LIST_H: f32 = 5.0 * ROW_PITCH - ROW_GAP;
+pub const COLLAPSED: f32 = PAD + COVER + GAP_TOP + TIMELINE + GAP_BOTTOM + BUTTON + PAD_BOTTOM;
+pub const EXPANDED: f32 = COLLAPSED + SEARCH_GAP + INPUT + LIST_GAP + LIST_H;
+pub const LOGIN: f32 = 140.0;
+/// Длинный текст не обрезается посреди буквы, а растворяется на этой ширине.
+const FADE_W: f32 = 24.0;
 
 pub fn root(app: &App) -> Element<'_, Message> {
     let look = &app.look;
     let content: Element<_> = if app.api.is_none() {
-        login(app)
+        container(login(app))
+            .height(Length::Fill)
+            .align_y(alignment::Vertical::Center)
+            .into()
     } else if app.expanded {
-        column![player(app), search(app)].spacing(SEARCH_GAP).into()
+        column![player(app), Space::new().height(SEARCH_GAP), search(app)].into()
     } else {
-        player(app)
+        // Тоже колонка, чтобы визуализатор оставался на том же месте в дереве виджетов
+        // и не терял своё состояние, когда поиск открывают и закрывают.
+        column![player(app)].into()
     };
     let panel = container(content)
-        .padding(PAD)
+        .padding(Padding {
+            top: PAD,
+            right: PAD,
+            bottom: PAD_BOTTOM,
+            left: PAD,
+        })
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
@@ -55,146 +80,193 @@ pub fn root(app: &App) -> Element<'_, Message> {
 
 fn login(app: &App) -> Element<'_, Message> {
     let look = &app.look;
-    let heading = text("Вход в Яндекс Музыку").font(MEDIUM).size(15);
-    let body: Element<_> = match (&app.login.code, &app.login.failed) {
-        (_, Some(err)) => column![
-            text(err.as_str()).size(12.5).color(ERROR),
+    let mut col = column![text("Вход в Яндекс Музыку").font(MEDIUM).size(size::TITLE)].spacing(10);
+    if app.login.expired {
+        col = col.push(
+            text("Вход истёк, войди заново")
+                .size(size::BODY)
+                .color(look.dim),
+        );
+    }
+    let body: Element<_> = match (&app.login.code, app.login.failed) {
+        (_, true) => column![
+            text("Не получилось получить код. Проверь интернет")
+                .size(size::BODY)
+                .color(look.dim),
             pill(
                 look,
                 None,
-                "Получить новый код",
+                "Попробовать ещё раз",
                 Some(Message::NewCode),
-                false
+                Pill::Strong
             ),
         ]
         .spacing(10)
         .into(),
-        (Some(code), None) => column![
-            row![
-                text(code.user_code.as_str())
-                    .font(MEDIUM)
-                    .size(30)
-                    .color(look.accent()),
-                Space::new().width(Length::Fill),
-                pill(
-                    look,
-                    None,
-                    "Открыть ya.ru/device",
-                    Some(Message::OpenLogin),
-                    true
-                ),
+        (Some(code), false) => {
+            let hint = if app.login.opened {
+                "Жду подтверждения на странице…"
+            } else {
+                "Код уже скопирован. Вставь его на странице и подтверди вход."
+            };
+            column![
+                row![
+                    text(code.user_code.as_str())
+                        .font(MEDIUM)
+                        .size(size::CODE)
+                        .color(look.accent()),
+                    Space::new().width(Length::Fill),
+                    pill(
+                        look,
+                        None,
+                        "Открыть ya.ru/device",
+                        Some(Message::OpenLogin),
+                        Pill::Strong
+                    ),
+                ]
+                .align_y(Alignment::Center),
+                text(hint).size(size::BODY).color(look.dim),
             ]
-            .align_y(Alignment::Center),
-            text("Код уже в буфере обмена. Вставь его на странице и нажми «Разрешить».")
-                .size(12.5)
-                .color(look.dim),
-        ]
-        .spacing(8)
-        .into(),
-        (None, None) => text("Получаю код для входа…")
-            .size(12.5)
+            .spacing(6)
+            .into()
+        }
+        (None, false) => text("Получаю код для входа…")
+            .size(size::BODY)
             .color(look.dim)
             .into(),
     };
-    column![heading, body].spacing(12).into()
+    col.push(body).into()
 }
 
 fn player(app: &App) -> Element<'_, Message> {
     let look = &app.look;
     let track = app.current();
 
-    let cover: Element<_> = match &app.cover {
-        Some(h) if track.is_some() => image(h.clone())
+    let cover: Element<_> = match (&app.cover, track) {
+        (Some(h), Some(_)) => image(h.clone())
             .width(COVER)
             .height(COVER)
-            .border_radius(8)
+            .border_radius(6)
             .into(),
-        _ => container(icon(Icon::Wave, 22.0, look.accent()))
-            .center(COVER)
-            .style(move |_| container::Style {
-                background: Some(look.hover.into()),
-                border: border::rounded(8),
+        _ => container(Space::new())
+            .width(COVER)
+            .height(COVER)
+            .style(|_| container::Style {
+                background: Some(look::REST.into()),
+                border: border::rounded(6),
                 ..Default::default()
             })
             .into(),
     };
     let (title, artist) = match track {
-        Some(t) => (t.title.as_str(), t.artists_line()),
+        Some(t) => (t.title.as_str(), t.artists_short(2)),
         None => (
             "Ничего не играет",
-            "Включи «Мою волну» или найди трек".to_string(),
+            "Начни печатать, чтобы найти трек".to_string(),
         ),
     };
     let info = column![
-        text(title)
-            .font(MEDIUM)
-            .size(15)
-            .wrapping(text::Wrapping::None),
-        text(artist)
-            .size(12.5)
-            .color(look.dim)
-            .wrapping(text::Wrapping::None),
+        fade(
+            text(title)
+                .font(MEDIUM)
+                .size(size::TITLE)
+                .wrapping(text::Wrapping::None),
+            look.bg
+        ),
+        fade(
+            text(artist)
+                .size(size::BODY)
+                .color(look.dim)
+                .wrapping(text::Wrapping::None),
+            look.bg
+        ),
     ]
-    .spacing(3)
-    .width(Length::Fill)
-    .clip(true);
-    let play_icon = if app.paused || track.is_none() {
-        Icon::Play
-    } else {
+    .spacing(2)
+    .width(Length::Fill);
+    let play_icon = if matches!(app.state, Playback::Playing | Playback::Loading) {
         Icon::Pause
+    } else {
+        Icon::Play
     };
-    let has_track = track.is_some();
     let controls = row![
-        icon_button(look, Icon::Prev, 18.0, has_track.then_some(Message::Prev)),
-        icon_button(look, play_icon, 22.0, has_track.then_some(Message::Toggle)),
-        icon_button(look, Icon::Next, 18.0, has_track.then_some(Message::Next)),
+        icon_button(look, Icon::Prev, ICON, track.map(|_| Message::Prev), false),
+        // Без трека «играть» запускает «Мою волну».
+        icon_button(look, play_icon, PLAY, Some(Message::Toggle), false),
+        icon_button(
+            look,
+            Icon::Next,
+            ICON,
+            app.has_next().then_some(Message::Next),
+            false
+        ),
     ]
     .align_y(Alignment::Center);
     let top = row![cover, info, controls]
         .spacing(12)
-        .align_y(Alignment::Center);
+        .align_y(Alignment::Center)
+        .height(COVER);
 
     let duration = track.map_or(Duration::ZERO, |t| Duration::from_millis(t.duration_ms));
-    let progress = if duration.is_zero() {
-        0.0
-    } else {
-        (app.position.as_secs_f32() / duration.as_secs_f32()).min(1.0)
-    };
     let timeline = Canvas::new(Timeline {
-        bars: &app.bars,
-        progress,
+        player: app.player(),
         look,
-        seekable: has_track && !app.loading,
+        live: app.state == Playback::Playing,
+        frozen: app.state == Playback::Paused,
+        position: app.position,
+        duration,
+        seekable: matches!(app.state, Playback::Playing | Playback::Paused),
     })
     .width(Length::Fill)
     .height(TIMELINE);
 
-    let status: Element<_> = match &app.error {
-        Some(e) => text(e.as_str())
-            .size(11.5)
-            .color(ERROR)
+    let small = |s: &'static str, color: Color| {
+        text(s)
+            .size(size::SMALL)
+            .color(color)
             .wrapping(text::Wrapping::None)
-            .into(),
-        None if app.loading => text("Загружаю…").size(11.5).color(look.dim).into(),
-        None if has_track => text(format!("{} / {}", clock(app.position), clock(duration)))
-            .size(11.5)
-            .color(look.dim)
-            .into(),
+    };
+    let status: Element<_> = match app.error {
+        Some(e) => fade(small(e, look::ERROR), look.bg),
+        None if app.wave_starting => small("Запускаю волну…", look.dim).into(),
+        None if app.state == Playback::Loading => small("Загружаю…", look.dim).into(),
+        None if track.is_some() => row![
+            // Цифры у Onest разной ширины: прошедшее время в поле постоянной ширины,
+            // иначе «/ 3:55» дёргается каждую секунду.
+            container(text(clock(app.position)).size(size::SMALL).color(look.dim))
+                .width(32)
+                .align_x(alignment::Horizontal::Right),
+            text(format!(" / {}", clock(duration)))
+                .size(size::SMALL)
+                .color(look.dim),
+        ]
+        .into(),
         None => Space::new().into(),
     };
+    let wave = match (track.is_some(), app.wave.is_some()) {
+        (false, _) => Pill::Strong,
+        (true, true) => Pill::Active,
+        (true, false) => Pill::Ghost,
+    };
     let bottom = row![
-        container(status).width(Length::Fill).clip(true),
+        container(status).width(Length::Fill),
         pill(
             look,
             Some(Icon::Wave),
             "Моя волна",
             Some(Message::StartWave),
-            false
+            wave
         ),
-        icon_button(look, Icon::Search, 18.0, Some(Message::ToggleSearch)),
+        icon_button(
+            look,
+            Icon::Search,
+            ICON,
+            Some(Message::ToggleSearch),
+            app.expanded
+        ),
     ]
     .spacing(4)
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .height(BUTTON);
 
     column![
         top,
@@ -212,11 +284,12 @@ fn search(app: &App) -> Element<'_, Message> {
         .id(SEARCH_ID)
         .on_input(Message::Query)
         .on_submit(Message::Submit)
-        .size(14)
+        .size(size::TITLE)
+        .line_height(Pixels(INPUT_LINE))
         .padding(Padding::from([9, 12]))
         .style(move |_, _| text_input::Style {
-            background: look.hover.into(),
-            border: border::rounded(10),
+            background: look::HOVER.into(),
+            border: border::rounded(8),
             icon: look.dim,
             placeholder: look.dim,
             value: look.text,
@@ -227,36 +300,40 @@ fn search(app: &App) -> Element<'_, Message> {
         });
 
     let hint = |s: String| -> Element<'_, Message> {
-        container(text(s).size(12.5).color(look.dim))
+        container(text(s).size(size::BODY).color(look.dim))
             .padding([10, 12])
+            .height(LIST_H)
             .into()
     };
-    let list: Element<_> = if app.searching && app.results.is_empty() {
-        hint("Ищу…".into())
-    } else if app.results.is_empty() && !app.query.trim().is_empty() && !app.searching {
-        hint(format!(
-            "Ничего не нашлось по запросу «{}»",
-            app.query.trim()
-        ))
-    } else if app.results.is_empty() {
-        hint("Найди трек по названию или исполнителю. Enter включает выбранный.".into())
+    let list: Element<_> = if app.results.is_empty() {
+        let q = app.query.trim();
+        hint(match (app.searching, q.is_empty()) {
+            (true, _) => "Ищу…".into(),
+            (false, false) => format!("Ничего не нашлось по запросу «{q}»"),
+            (false, true) => "Стрелки — выбрать, Enter — включить, Esc — свернуть".into(),
+        })
     } else {
         let current = app.current().map(|t| t.id.as_str());
-        let rows = app.results.iter().enumerate().map(|(i, t)| {
+        let rows = app.rows.iter().enumerate().map(|(i, row)| {
+            let playing = current == Some(app.results[i].id.as_str());
             result_row(
                 look,
-                t,
+                row,
                 i,
                 app.selected == Some(i),
-                current == Some(t.id.as_str()),
+                playing,
+                app.searching,
             )
         });
-        scrollable(column(rows).spacing(2))
+        scrollable(column(rows).spacing(ROW_GAP))
+            .id(LIST_ID)
+            .on_scroll(|v| Message::ListScrolled(v.absolute_offset().y))
             .direction(scrollable::Direction::Vertical(
                 scrollable::Scrollbar::new()
-                    .width(4)
-                    .scroller_width(4)
-                    .margin(2),
+                    .width(3)
+                    .scroller_width(3)
+                    .margin(0)
+                    .spacing(5),
             ))
             .style(move |theme, status| {
                 let mut s = scrollable::default(theme, status);
@@ -266,53 +343,93 @@ fn search(app: &App) -> Element<'_, Message> {
                 s.vertical_rail.scroller.border = border::rounded(2);
                 s
             })
-            .height(Length::Fill)
+            .height(LIST_H)
             .into()
     };
-    column![input, list].spacing(8).height(SEARCH).into()
+    column![input, Space::new().height(LIST_GAP), list].into()
 }
 
+/// Строка результата. Наведение мышью выбирает её, как стрелки: подсветка одна.
 fn result_row<'a>(
     look: &'a Look,
-    t: &'a yminip_core::model::Track,
+    row: &'a Row,
     i: usize,
     selected: bool,
     playing: bool,
+    stale: bool,
 ) -> Element<'a, Message> {
-    let title = text(t.title.as_str())
+    let under = if selected {
+        over(look.bg, look::SELECTED)
+    } else {
+        look.bg
+    };
+    let title_color = match (playing, stale) {
+        (true, _) => look.accent(),
+        // Идёт новый поиск: старые результаты приглушены.
+        (false, true) => look.dim,
+        (false, false) => look.text,
+    };
+    let title = text(row.title.as_str())
         .font(MEDIUM)
-        .size(13.5)
-        .wrapping(text::Wrapping::None)
-        .color(if playing { look.accent() } else { look.text });
-    let artist = text(t.artists_line())
-        .size(12)
+        .size(size::BODY)
+        .color(title_color)
+        .wrapping(text::Wrapping::None);
+    let artists = text(row.artists.as_str())
+        .size(size::SMALL)
         .color(look.dim)
         .wrapping(text::Wrapping::None);
-    let length = text(clock(Duration::from_millis(t.duration_ms)))
-        .size(11.5)
-        .color(look.dim);
     let content = row![
-        column![title, artist]
+        column![fade(title, under), fade(artists, under)]
             .spacing(2)
-            .width(Length::Fill)
-            .clip(true),
-        length
+            .width(Length::Fill),
+        text(row.length.as_str()).size(size::SMALL).color(look.dim),
     ]
     .spacing(10)
     .align_y(Alignment::Center);
-    button(content)
+    let button = button(content)
         .on_press(Message::Pick(i))
         .width(Length::Fill)
-        .padding([7, 10])
-        .style(move |_, status| button::Style {
-            background: (selected
-                || matches!(status, button::Status::Hovered | button::Status::Pressed))
-            .then(|| look.hover.into()),
+        .height(ROW_H)
+        .padding([7, 12])
+        .style(move |_, _| button::Style {
+            background: selected.then(|| look::SELECTED.into()),
             text_color: look.text,
-            border: border::rounded(8),
+            border: border::rounded(6),
             ..Default::default()
-        })
-        .into()
+        });
+    mouse_area(button).on_enter(Message::Hover(i)).into()
+}
+
+/// Текст в одну строку, который у правого края растворяется в фоне `under`.
+fn fade<'a>(content: impl Into<Element<'a, Message>>, under: Color) -> Element<'a, Message> {
+    let edge = container(Space::new())
+        .width(FADE_W)
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(Background::Gradient(Gradient::Linear(
+                gradient::Linear::new(Radians(FRAC_PI_2))
+                    .add_stop(0.0, Color { a: 0.0, ..under })
+                    .add_stop(1.0, under),
+            ))),
+            ..Default::default()
+        });
+    stack![
+        container(content).width(Length::Fill).clip(true),
+        container(edge)
+            .width(Length::Fill)
+            .align_x(alignment::Horizontal::Right),
+    ]
+    .into()
+}
+
+/// Цвет фона под полупрозрачной подложкой.
+fn over(bg: Color, layer: Color) -> Color {
+    let a = layer.a;
+    Color::from_rgb(
+        bg.r + (layer.r - bg.r) * a,
+        bg.g + (layer.g - bg.g) * a,
+        bg.b + (layer.b - bg.b) * a,
+    )
 }
 
 fn icon(icon: Icon, size: f32, color: Color) -> Element<'static, Message> {
@@ -322,55 +439,84 @@ fn icon(icon: Icon, size: f32, color: Color) -> Element<'static, Message> {
         .into()
 }
 
-fn icon_button(look: &Look, i: Icon, size: f32, on_press: Option<Message>) -> Element<'_, Message> {
-    let enabled = on_press.is_some();
-    button(icon(i, size, if enabled { look.text } else { look.dim }))
-        .padding((BUTTON - 18.0) / 2.0)
+/// Круглая кнопка-иконка. `active` — подсвечена (например, поиск открыт).
+fn icon_button(
+    look: &Look,
+    i: Icon,
+    size: f32,
+    on_press: Option<Message>,
+    active: bool,
+) -> Element<'_, Message> {
+    let color = match (on_press.is_some(), active) {
+        (false, _) => look.dim,
+        (true, true) => look.accent(),
+        (true, false) => look.text,
+    };
+    button(icon(i, size, color))
+        .padding(BUTTON_PAD)
         .on_press_maybe(on_press)
         .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then(|| look.hover.into()),
+            background: (active
+                || matches!(status, button::Status::Hovered | button::Status::Pressed))
+            .then(|| look::HOVER.into()),
             border: border::rounded(999),
             ..Default::default()
         })
         .into()
 }
 
-/// Кнопка-«таблетка» с текстом и, может быть, иконкой. `strong` — залитая акцентом.
+#[derive(Clone, Copy, PartialEq)]
+enum Pill {
+    /// Главное действие: залита акцентом.
+    Strong,
+    /// Включённый режим (волна играет): лёгкая заливка акцентом.
+    Active,
+    /// Обычная кнопка: едва заметная подложка.
+    Ghost,
+}
+
+/// Кнопка-«таблетка» с текстом и, может быть, иконкой.
 fn pill<'a>(
     look: &'a Look,
     i: Option<Icon>,
     label: &'a str,
     on_press: Option<Message>,
-    strong: bool,
+    kind: Pill,
 ) -> Element<'a, Message> {
-    let fg = if strong { look.bg } else { look.text };
+    let fg = if kind == Pill::Strong {
+        look.bg
+    } else {
+        look.text
+    };
     let mut content = row![].spacing(6).align_y(Alignment::Center);
     if let Some(i) = i {
-        content = content.push(icon(i, 15.0, if strong { fg } else { look.accent() }));
+        content = content.push(icon(
+            i,
+            15.0,
+            if kind == Pill::Strong {
+                fg
+            } else {
+                look.accent()
+            },
+        ));
     }
-    content = content.push(
-        text(label)
-            .size(12.5)
-            .font(MEDIUM)
-            .color(Color { a: 1.0, ..fg }),
-    );
+    content = content.push(text(label).size(size::BODY).font(MEDIUM).color(fg));
     button(content)
         .padding([5, 11])
         .on_press_maybe(on_press)
         .style(move |_, status| {
             let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let accent = look.accent();
+            let background = match (kind, hovered) {
+                (Pill::Strong, false) => accent,
+                (Pill::Strong, true) => Color { a: 0.85, ..accent },
+                (Pill::Active, false) => Color { a: 0.14, ..accent },
+                (Pill::Active, true) => Color { a: 0.22, ..accent },
+                (Pill::Ghost, false) => look::REST,
+                (Pill::Ghost, true) => look::SELECTED,
+            };
             button::Style {
-                background: Some(match (strong, hovered) {
-                    (true, false) => look.accent().into(),
-                    (true, true) => Color {
-                        a: 0.85,
-                        ..look.accent()
-                    }
-                    .into(),
-                    (false, true) => look.hover.into(),
-                    (false, false) => Color::TRANSPARENT.into(),
-                }),
+                background: Some(background.into()),
                 border: border::rounded(999),
                 ..Default::default()
             }
@@ -378,7 +524,7 @@ fn pill<'a>(
         .into()
 }
 
-fn clock(d: Duration) -> String {
+pub fn clock(d: Duration) -> String {
     let s = d.as_secs();
     format!("{}:{:02}", s / 60, s % 60)
 }
