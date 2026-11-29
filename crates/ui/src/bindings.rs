@@ -98,6 +98,7 @@ impl Combo {
         self.ctrl || self.alt || self.win
     }
 
+    /// F1–F24: их можно назначить и без модификатора.
     fn is_function_key(&self) -> bool {
         self.key
             .strip_prefix('f')
@@ -108,7 +109,7 @@ impl Combo {
 
 /// Как клавиша подписана на чипе.
 fn key_label(key: &str) -> String {
-    let named = match key {
+    let label = match key {
         "left" => "←",
         "right" => "→",
         "up" => "↑",
@@ -124,12 +125,9 @@ fn key_label(key: &str) -> String {
         "end" => "End",
         "pageup" => "PgUp",
         "pagedown" => "PgDn",
-        _ => "",
+        _ => return key.to_uppercase(),
     };
-    if !named.is_empty() {
-        return named.to_string();
-    }
-    key.to_uppercase()
+    label.to_string()
 }
 
 /// Имя команды в настройках: не меняется, даже если поменяется название.
@@ -223,6 +221,7 @@ pub enum Problem {
 }
 
 impl Problem {
+    /// Почему не вышло — для строки палитры.
     pub fn text(&self) -> String {
         match self {
             Problem::Fixed => "Эту клавишу не переназначить".into(),
@@ -244,32 +243,34 @@ fn name(cmd: Cmd) -> &'static str {
 /// Сочетания карточки: по умолчанию и свои из настроек.
 #[derive(Debug, Clone)]
 pub struct Bindings {
+    /// Без неизменяемых (`fixed`): у них свои привязки gpui.
     map: Vec<(Cmd, Combo)>,
 }
 
 impl Bindings {
-    /// `saved` — `Settings::keys`: id команды → сочетание; пустая строка — убрано.
+    /// `saved` — `Settings::keys`: id команды → сочетание; пустая строка — убрано,
+    /// испорченное — по умолчанию.
     pub fn load(saved: &BTreeMap<String, String>) -> Self {
-        let mut map: Vec<(Cmd, Combo)> = DEFAULTS
+        let map = DEFAULTS
             .iter()
             .filter_map(|&(cmd, text)| Some((cmd, Combo::parse(text)?)))
             .collect();
+        let mut bindings = Self { map };
         for entry in commands::entries(&commands::State::default()) {
             let cmd = entry.cmd;
-            let Some(text) = saved.get(id(cmd)) else {
-                continue;
-            };
             if fixed(cmd).is_some() {
                 continue;
             }
+            let Some(text) = saved.get(id(cmd)) else {
+                continue;
+            };
             if text.trim().is_empty() {
-                map.retain(|(c, _)| *c != cmd);
+                bindings.set(cmd, None);
             } else if let Some(combo) = Combo::parse(text) {
-                map.retain(|(c, _)| *c != cmd);
-                map.push((cmd, combo));
+                bindings.set(cmd, Some(combo));
             }
         }
-        Self { map }
+        bindings
     }
 
     /// Сочетание команды, включая неизменяемые; None — не назначено.

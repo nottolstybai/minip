@@ -22,6 +22,9 @@ use minip_core::controller::{
 };
 use minip_core::media::MediaControls;
 
+/// Сторона обложки для медиапанели системы, пиксели.
+const MEDIA_COVER: u32 = 200;
+
 /// Что изменилось в плеере с прошлого раза.
 pub struct Changed(pub Changes);
 
@@ -29,10 +32,11 @@ pub struct Host {
     ctl: Controller,
     /// Буферы последствий: живут между выдачами, память не выделяется заново.
     fx: Effects,
+    /// Входы контроллеру: результаты работ, таймеры, звук, медиапанель.
     tx: UnboundedSender<Input>,
     media: Option<MediaControls>,
-    /// Громкость и перемешивание ждут таймера, чтобы сохраниться: при выходе
-    /// сохраняем сразу.
+    /// Таймер сохранения громкости и перемешивания, который ещё не сработал: при
+    /// выходе настройки сохраняются сразу.
     unsaved: Option<Timer>,
     _inputs: Task<()>,
     _quit: Subscription,
@@ -86,7 +90,7 @@ impl Host {
         host
     }
 
-    /// Состояние плеера — читать при отрисовке.
+    /// Состояние плеера. Менять его — только командами ([`Host::command`]).
     pub fn ctl(&self) -> &Controller {
         &self.ctl
     }
@@ -155,6 +159,8 @@ impl Host {
         }
     }
 
+    /// Сказать медиапанели о новом треке и состоянии игры (по флагам `MEDIA_*`);
+    /// трека нет — очистить её.
     fn tell_media(&mut self, changed: Changes) {
         if !changed.intersects(Changes::MEDIA_TRACK | Changes::MEDIA_PLAYBACK) {
             return;
@@ -167,7 +173,7 @@ impl Host {
                     media.set_track(
                         &m.track.title,
                         &m.track.artists_line(),
-                        m.track.cover_url(200).as_deref(),
+                        m.track.cover_url(MEDIA_COVER).as_deref(),
                         Duration::from_millis(m.track.duration_ms),
                     )
                 } else {

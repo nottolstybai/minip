@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::App;
 use gpui_kit::profiler::{self, FrameEvent, FrameTimingCollector};
 
+/// Как часто писать строку.
 const EVERY: Duration = Duration::from_secs(2);
 
 pub fn start(cx: &mut App) {
@@ -21,13 +22,7 @@ pub fn start(cx: &mut App) {
         loop {
             cx.background_executor().timer(EVERY).await;
             let (mut drawn, mut presented) = (0u32, 0u32);
-            let (mut layout, mut prepaint, mut paint, mut draw, mut present) = (
-                Duration::ZERO,
-                Duration::ZERO,
-                Duration::ZERO,
-                Duration::ZERO,
-                Duration::ZERO,
-            );
+            let [mut layout, mut prepaint, mut paint, mut draw, mut present] = [Duration::ZERO; 5];
             for event in frames.collect_unseen() {
                 match event {
                     FrameEvent::Draw(f) => {

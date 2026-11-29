@@ -9,7 +9,7 @@ publish = false
 [features]
 # Профилировщик кадров, встроенный в gpui. С ним ключ `--profile` раз в две секунды
 # пишет в stderr, сколько длилась каждая фаза кадра:
-#   cargo run --profile fast -p minip --features profiler -- --pinned --wave --profile
+#   cargo run --profile fast -p minip --features profiler -- --pinned --liked --profile
 profiler = ["gpui-kit/profiler"]
 # Профилировщик кучи dhat: кто и сколько памяти выделил. Программа с ним медленнее,
 # для замеров скорости не годится. Запуск — в README, раздел «Профилирование».
