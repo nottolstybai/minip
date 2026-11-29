@@ -76,8 +76,6 @@ impl Render for Login {
         hint = hint.child(chip::key("Esc")).child("спрятать");
 
         div()
-            // Пустое место — за него карточку можно перетащить, как за шапку.
-            .window_control_area(WindowControlArea::Drag)
             .size_full()
             .pt(px(PAD_TOP))
             .px(px(PAD_X))

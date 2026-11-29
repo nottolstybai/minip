@@ -192,8 +192,6 @@ impl Render for Hero {
             }));
 
         div()
-            // Пустое место карточки — за него её можно перетащить.
-            .window_control_area(WindowControlArea::Drag)
             .relative()
             .size_full()
             .px(px(PAD))

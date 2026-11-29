@@ -1017,12 +1017,14 @@ impl Render for Card {
         // Пока человек не вошёл, вместо плеера — экран входа.
         if self.mode == Mode::Player && !self.host.read(cx).ctl().signed_in() {
             return card
+                .child(drag_zone(LINE))
                 .child(self.login.clone().cached(above()))
                 .child(self.line.clone().cached(bottom));
         }
         let mut card = card.child(self.viz.clone().cached(viz));
         card = if self.mode == Mode::Player {
-            card.child(self.hero.clone().cached(top))
+            card.child(drag_zone(viz_bottom + VIZ_HEIGHT))
+                .child(self.hero.clone().cached(top))
                 .child(self.title.clone().cached(title))
         } else {
             // Список — на месте шапки, поверх приглушённого визуализатора.
@@ -1031,6 +1033,25 @@ impl Render for Card {
         card.child(self.toast.clone().cached(toast))
             .child(self.line.clone().cached(bottom))
     }
+}
+
+/// Пустое место над всем, что ниже `bottom` пикселей от низа: за него карточку
+/// можно перетащить. Зона лежит под шапкой (или экраном входа), поэтому сердце
+/// и булавка ловят клик сами.
+///
+/// Зона — здесь, а не в кэшированной части: часть, взятую из кэша, gpui переносит
+/// в кадр без её зон окна (`reuse_paint` не копирует `window_control_hitboxes`).
+/// Тогда карточка перетаскивалась бы, только если последний кадр перерисовал
+/// шапку, а на кадрах визуализатора это почти никогда. Корень рисуется на каждом
+/// кадре.
+fn drag_zone(bottom: f32) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(px(bottom))
+        .window_control_area(WindowControlArea::Drag)
 }
 
 #[cfg(test)]
