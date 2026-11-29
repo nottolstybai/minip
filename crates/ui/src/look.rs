@@ -4,6 +4,7 @@ use gpui_kit::{Global, Rgba};
 use minip_core::color::mix_hsl;
 use minip_core::cover::Palette;
 
+/// Размер карточки: он не меняется.
 pub const WIDTH: f32 = 440.0;
 pub const HEIGHT: f32 = 300.0;
 /// Высота строки ввода внизу карточки.
@@ -32,6 +33,7 @@ pub const REST: Rgba = Rgba {
     b: 1.0,
     a: 0.06,
 };
+/// Текст ошибки.
 pub const ERROR: Rgba = Rgba {
     r: 1.0,
     g: 0.54,
@@ -53,7 +55,7 @@ pub const TOAST: Rgba = Rgba {
     a: 0.78,
 };
 
-/// Сколько длится смена цветов между треками.
+/// Сколько длится смена цветов между треками, секунды.
 pub const FADE: f32 = 0.3;
 
 /// Цвета карточки. Текущий вид лежит в глобальном состоянии gpui: части карточки
@@ -96,7 +98,7 @@ impl Look {
         )
     }
 
-    /// Главный акцент: значок «Закреплено», код входа.
+    /// Главный акцент: значки, код входа, то, что играет.
     pub fn accent(&self) -> Rgba {
         self.accents[0]
     }
