@@ -5,8 +5,10 @@
 //! показывать окно, `--wave` — сразу включить «Мою волну», `--inactive` — показать
 //! окно, не отдавая ему фокус (неактивному окну gpui даёт около 30 кадров: так
 //! живёт закреплённая карточка, пока работаешь в другом окне), `--fps` — раз в секунду
-//! писать в stderr, сколько кадров монитора пришло и сколько нарисовано. В сборке
-//! с `--features profiler` ещё `--profile`: фазы кадра по замерам gpui (`profile.rs`).
+//! писать в stderr, сколько кадров монитора пришло и сколько нарисовано, `--quit-after N`
+//! — выйти через N секунд. В сборке с `--features profiler` ещё `--profile`: фазы кадра
+//! по замерам gpui (`profile.rs`); с `--features heap-profile` при выходе пишется
+//! профиль кучи `dhat-heap.json`.
 
 // Без консоли в release; в отладочной сборке она нужна для сообщений об ошибках.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -32,6 +34,15 @@ use minip_core::single::{self, Claim};
 use crate::card::Card;
 use crate::host::Host;
 use crate::look::{FONT, HEIGHT, WIDTH};
+
+/// Профилировщик кучи (`--features heap-profile`): считает каждое выделение памяти
+/// и при выходе по `--quit-after N` пишет `dhat-heap.json` в текущую папку.
+#[cfg(feature = "heap-profile")]
+#[global_allocator]
+static HEAP: dhat::Alloc = dhat::Alloc;
+
+#[cfg(feature = "heap-profile")]
+static HEAP_PROFILE: std::sync::Mutex<Option<dhat::Profiler>> = std::sync::Mutex::new(None);
 
 /// Как запустить карточку.
 #[derive(Clone, Copy)]
@@ -62,8 +73,32 @@ fn main() {
     };
     #[cfg(feature = "profiler")]
     let has_profile = has("--profile");
+    // Выйти самому через столько секунд: профилировщику кучи нужен обычный выход,
+    // а не снятие процесса.
+    let quit_after = args
+        .iter()
+        .position(|a| a == "--quit-after")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+        .map(Duration::from_secs);
+    #[cfg(feature = "heap-profile")]
+    {
+        // Стеки глубже обычных десяти кадров: иначе всё выделенное внутри gpui
+        // выглядит одинаково и не видно, кто это просил.
+        let profiler = dhat::Profiler::builder().trim_backtraces(Some(40)).build();
+        *HEAP_PROFILE.lock().unwrap() = Some(profiler);
+    }
 
     gpui_kit::application().run(move |cx| {
+        if let Some(after) = quit_after {
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(after).await;
+                // Профиль пишется, когда профилировщик уничтожается.
+                #[cfg(feature = "heap-profile")]
+                drop(HEAP_PROFILE.lock().unwrap().take());
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
         gpui_kit::init(cx);
         // Тема и привязки — один раз здесь: каждая их смена перерисовывает окна целиком.
         Theme::change(ThemeMode::Dark, None, cx);
@@ -81,32 +116,9 @@ fn main() {
         keys::bind(cx);
 
         let settings = config::load_settings();
-        let host = cx.new(|cx| Host::new(&settings, !start.hidden, cx));
 
-        let mut bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
-        bounds.origin.y = px(48.);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            // Без заголовка и рамки; PopUp на Windows — поверх всех окон и без кнопки
-            // в панели задач.
-            titlebar: None,
-            kind: WindowKind::PopUp,
-            is_resizable: false,
-            is_minimizable: false,
-            // Покажем сами, когда поставим на место.
-            show: false,
-            app_id: Some(minip_core::APP_NAME.into()),
-            ..Default::default()
-        };
-        // Окно открывает сам gpui, а не `gpui_kit::open_window`: тот оборачивает карточку
-        // в корень со слоями уведомлений и диалогов, которых у нас нет, а пересобирается
-        // корень на каждом кадре визуализатора. Без него сборка и раскладка кадра —
-        // 27 мкс вместо 65 (замер профилировщиком кадров). Полю ввода корень не нужен.
-        let opened = cx.open_window(options, |window, cx| {
-            cx.new(|cx| Card::new(start, settings, host, window, cx))
-        });
-        if let Err(e) = opened {
-            eprintln!("minip: окно: {e}");
+        let host = cx.new(|cx| Host::new(&settings, !start.hidden, cx));
+        if !open_card(start, settings, host, cx) {
             cx.quit();
         }
         #[cfg(feature = "profiler")]
@@ -114,4 +126,37 @@ fn main() {
             profile::start(cx);
         }
     });
+}
+
+/// Открыть окно карточки. false — не вышло.
+fn open_card(start: Start, settings: config::Settings, host: Entity<Host>, cx: &mut App) -> bool {
+    let mut bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
+    bounds.origin.y = px(48.);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        // Без заголовка и рамки; PopUp на Windows — поверх всех окон и без кнопки
+        // в панели задач.
+        titlebar: None,
+        kind: WindowKind::PopUp,
+        is_resizable: false,
+        is_minimizable: false,
+        // Покажем сами, когда поставим на место.
+        show: false,
+        app_id: Some(minip_core::APP_NAME.into()),
+        ..Default::default()
+    };
+    // Окно открывает сам gpui, а не `gpui_kit::open_window`: тот оборачивает карточку
+    // в корень со слоями уведомлений и диалогов, которых у нас нет, а пересобирается
+    // корень на каждом кадре визуализатора. Без него сборка и раскладка кадра —
+    // 27 мкс вместо 65 (замер профилировщиком кадров). Полю ввода корень не нужен.
+    let opened = cx.open_window(options, |window, cx| {
+        cx.new(|cx| Card::new(start, settings, host, window, cx))
+    });
+    match opened {
+        Ok(_) => true,
+        Err(e) => {
+            eprintln!("minip: окно: {e}");
+            false
+        }
+    }
 }

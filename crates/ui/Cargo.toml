@@ -14,9 +14,13 @@ publish = false
 # пишет в stderr, сколько длилась каждая фаза кадра:
 #   cargo run --profile fast -p minip-ui --features profiler -- --pinned --wave --profile
 profiler = ["gpui-kit/profiler"]
+# Профилировщик кучи dhat: кто и сколько памяти выделил. Программа с ним медленнее,
+# для замеров скорости не годится. Запуск — в README, раздел «Профилирование».
+heap-profile = ["dep:dhat"]
 
 [dependencies]
 minip-core.workspace = true
+dhat = { version = "0.3", optional = true }
 gpui-kit = "=0.11.0"
 futures = "0.3"
 raw-window-handle = "0.6"
