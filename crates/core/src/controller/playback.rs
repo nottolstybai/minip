@@ -10,12 +10,17 @@ use crate::model::Track;
 use crate::{ErrorKind, Result};
 
 use super::{
-    Audio, Changes, Controller, DEBOUNCE, DEVICE_RETRIES, DEVICE_RETRY, Job, Notice,
-    PREV_RESTARTS_AFTER, Playback, Signal, Source, Ticket, Timer, Wave,
+    Audio, COVER_SIZE, Changes, Controller, DEBOUNCE, DEVICE_RETRIES, DEVICE_RETRY, Job, Notice,
+    PREV_RESTARTS_AFTER, Playback, Signal, Source, Ticket, Timer, WAVE_RECENT, WAVE_REFILL, Wave,
 };
 
 impl<A: Audio> Controller<A> {
     // ——— Воспроизведение ———
+
+    /// Трек у плеера: играет или стоит на паузе.
+    pub(super) fn audible(&self) -> bool {
+        matches!(self.playback, Playback::Playing | Playback::Paused)
+    }
 
     /// Играть трек с этого места порядка игры. Старый замолкает сразу, а не доигрывает,
     /// пока грузится новый.
@@ -23,7 +28,11 @@ impl<A: Audio> Controller<A> {
         let Some(api) = self.api.clone() else {
             return;
         };
-        let Some((id, cover)) = self.queue.at(pos).map(|t| (t.id.clone(), t.cover_url(200))) else {
+        let Some((id, cover)) = self
+            .queue
+            .at(pos)
+            .map(|t| (t.id.clone(), t.cover_url(COVER_SIZE)))
+        else {
             return;
         };
         // Устройство не открылось раньше (или пропало) — пробуем снова.
@@ -53,34 +62,39 @@ impl<A: Audio> Controller<A> {
         self.wave_refill();
     }
 
+    /// Новая очередь вместо волны: волна и её запуск отменяются, играет трек `start`.
+    pub(super) fn play_queue(&mut self, tracks: Vec<Track>, source: Source, start: usize) {
+        self.queue
+            .replace(tracks, source, start, self.shuffle, &mut self.rng);
+        self.wave = None;
+        self.wave_starting = false;
+        self.wave_seq += 1;
+        self.mark(Changes::QUEUE | Changes::WAVE);
+        if let Some(pos) = self.queue.pos() {
+            self.play_at(pos);
+        }
+    }
+
     pub(super) fn loaded(&mut self, ticket: Ticket, res: Result<A::Track>) {
         // Трек сменили, пока этот грузился: выброшенный трек отменяет свою закачку.
         if ticket != self.ticket || self.playback != Playback::Loading {
             return;
         }
-        // Тот же трек после переоткрытия устройства — не новый старт для волны.
-        let resumed = self.resume.is_some();
-        let played = match &self.audio {
-            Some(audio) => {
-                // После переоткрытия устройства — с того же места и в том же состоянии.
-                let start = self.resume.unwrap_or_default();
-                let sink = self.sink.clone();
-                Some(
-                    res.and_then(|t| audio.play(t, start, move || sink(Signal::Ended(ticket))))
-                        .map(|()| start),
-                )
-            }
-            None => None,
-        };
-        self.resume = None;
-        match played {
+        // После переоткрытия устройства — тот же трек с того же места и в том же
+        // состоянии; для волны это не новый старт.
+        let resume = self.resume.take();
+        let Some(audio) = &self.audio else {
             // Звукового устройства нет: не висеть в загрузке.
-            None => {
-                self.playback = Playback::Idle;
-                self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
-                self.set_notice(Some(Notice::Failed(ErrorKind::Audio)));
-            }
-            Some(Ok(start)) => {
+            self.playback = Playback::Idle;
+            self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
+            self.set_notice(Some(Notice::Failed(ErrorKind::Audio)));
+            return;
+        };
+        let start = resume.unwrap_or_default();
+        let sink = self.sink.clone();
+        let played = res.and_then(|t| audio.play(t, start, move || sink(Signal::Ended(ticket))));
+        match played {
+            Ok(()) => {
                 self.playback = if start.paused {
                     Playback::Paused
                 } else {
@@ -89,12 +103,12 @@ impl<A: Audio> Controller<A> {
                 self.device_retries = DEVICE_RETRIES;
                 self.set_notice(None);
                 self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
-                if !resumed {
+                if resume.is_none() {
                     self.wave_started_track();
                 }
             }
-            Some(Err(e)) if e.kind == ErrorKind::Auth => self.fail(e),
-            Some(Err(e)) => {
+            Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
+            Err(e) => {
                 self.log(e);
                 self.set_notice(Some(Notice::TrackFailed));
                 self.advance();
@@ -124,27 +138,38 @@ impl<A: Audio> Controller<A> {
         }
     }
 
+    /// «Вперёд»: следующий трек, а волне — отзыв, что этот пропущен.
+    pub(super) fn skip(&mut self) {
+        if self.queue.pos().is_none() {
+            return;
+        }
+        self.wave_skipped();
+        self.advance();
+    }
+
     /// Следующий трек, а если очередь кончилась — тишина (волна догрузит и продолжит).
     pub(super) fn advance(&mut self) {
         match self.queue.pos() {
             Some(pos) if self.queue.has_next() => self.play_at(pos + 1),
-            _ => {
-                if let Some(a) = &self.audio {
-                    if matches!(self.playback, Playback::Playing | Playback::Paused) {
-                        self.held = a.position();
-                    }
-                    a.stop();
-                }
-                // Грузившийся трек больше не нужен: его загрузка ничего не запустит.
-                self.ticket.0 += 1;
-                self.playback = Playback::Idle;
-                self.resume = None;
-                // Последний трек остаётся в медиапанели, на паузе: между пакетами
-                // волны она не мигает.
-                self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
-                self.wave_refill();
-            }
+            _ => self.stop_at_end(),
         }
+    }
+
+    /// Очередь кончилась. Последний трек остаётся в медиапанели, на паузе: между
+    /// пакетами волны она не мигает.
+    fn stop_at_end(&mut self) {
+        if let Some(a) = &self.audio {
+            if self.audible() {
+                self.held = a.position();
+            }
+            a.stop();
+        }
+        // Грузившийся трек больше не нужен: его загрузка ничего не запустит.
+        self.ticket.0 += 1;
+        self.playback = Playback::Idle;
+        self.resume = None;
+        self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
+        self.wave_refill();
     }
 
     pub(super) fn toggle(&mut self) {
@@ -176,8 +201,8 @@ impl<A: Audio> Controller<A> {
         let Some(pos) = self.queue.pos() else {
             return;
         };
-        let audible = matches!(self.playback, Playback::Playing | Playback::Paused);
-        // Позиция — живая, у плеера: окно могло быть скрыто, и тогда свою оно не знает.
+        let audible = self.audible();
+        // Позиция — у плеера: часы интерфейса у скрытого окна стоят.
         if pos > 0 && !(audible && self.position() >= PREV_RESTARTS_AFTER) {
             self.play_at(pos - 1);
         } else if audible {
@@ -188,7 +213,7 @@ impl<A: Audio> Controller<A> {
     }
 
     pub(super) fn seek(&mut self, to: Duration) {
-        if !matches!(self.playback, Playback::Playing | Playback::Paused) {
+        if !self.audible() {
             return;
         }
         let Some(a) = &self.audio else {
@@ -245,13 +270,12 @@ impl<A: Audio> Controller<A> {
         }
     }
 
-    /// За два трека до конца очереди просим у сервера следующий пакет. Сервер
-    /// подбирает его с учётом последних треков.
+    /// Очередь волны подходит к концу: попросить у сервера следующий пакет.
     pub(super) fn wave_refill(&mut self) {
         let (Some(wave), Some(api)) = (&mut self.wave, &self.api) else {
             return;
         };
-        if wave.fetching || self.queue.pos().is_none() || self.queue.left() >= 2 {
+        if wave.fetching || self.queue.pos().is_none() || self.queue.left() >= WAVE_REFILL {
             return;
         }
         wave.fetching = true;
@@ -259,7 +283,7 @@ impl<A: Audio> Controller<A> {
             seq: self.wave_seq,
             api: api.clone(),
             session: wave.session.clone(),
-            recent: self.queue.recent_ids(5),
+            recent: self.queue.recent_ids(WAVE_RECENT),
         };
         self.job(job);
     }
@@ -283,6 +307,7 @@ impl<A: Audio> Controller<A> {
                     self.advance();
                 }
             }
+            // Пакет другой сессии — не наш.
             Ok(_) => {}
             // Не страшно: попробуем снова на следующем треке.
             Err(e) => {
@@ -301,11 +326,16 @@ impl<A: Audio> Controller<A> {
         self.mark(Changes::SEARCH);
     }
 
+    /// Искать сразу: ждущий таймер паузы в печати больше не нужен.
+    pub(super) fn search_now(&mut self) {
+        self.search_seq += 1;
+        self.run_search();
+    }
+
     pub(super) fn run_search(&mut self) {
         let query = self.search.query.trim().to_string();
-        let api = self.api.clone().filter(|_| !query.is_empty());
-        match api {
-            Some(api) => {
+        match self.api.clone() {
+            Some(api) if !query.is_empty() => {
                 self.search.searching = true;
                 self.job(Job::Search {
                     seq: self.search_seq,
@@ -313,7 +343,7 @@ impl<A: Audio> Controller<A> {
                     query,
                 });
             }
-            None => {
+            _ => {
                 self.search.searching = false;
                 self.search.results.clear();
             }
@@ -336,29 +366,16 @@ impl<A: Audio> Controller<A> {
         }
     }
 
-    /// Играть результат поиска: очередь — все результаты, волна (и её запуск)
-    /// отменяется.
+    /// Играть результат поиска: очередь — все результаты.
     pub(super) fn play_result(&mut self, i: usize) {
         if i >= self.search.results.len() || self.api.is_none() {
             return;
         }
         let tracks = self.search.results.clone();
         let query = self.search.query.trim().to_string();
-        self.queue.replace(
-            tracks,
-            Source::Search { query },
-            i,
-            self.shuffle,
-            &mut self.rng,
-        );
-        self.wave = None;
-        self.wave_starting = false;
-        self.wave_seq += 1;
+        // «Мне нравится» или плейлист, запрошенные раньше, уже не нужны.
         self.play_seq += 1;
-        self.mark(Changes::QUEUE | Changes::WAVE);
-        if let Some(pos) = self.queue.pos() {
-            self.play_at(pos);
-        }
+        self.play_queue(tracks, Source::Search { query }, i);
     }
 
     // ——— Звуковое устройство ———
@@ -388,7 +405,7 @@ impl<A: Audio> Controller<A> {
     /// Устройство пропало или сменилось (наушники): открыть заново и продолжить трек
     /// с того же места и в том же состоянии.
     pub(super) fn device_lost(&mut self) {
-        if matches!(self.playback, Playback::Playing | Playback::Paused) {
+        if self.audible() {
             // Место берём один раз, у старого плеера: дальше он позицию не считает.
             if self.resume.is_none() {
                 let at = self.audio.as_ref().map_or(self.held, A::position);
@@ -404,6 +421,8 @@ impl<A: Audio> Controller<A> {
         self.reopen();
     }
 
+    /// Открыть устройство заново. Не вышло — попробовать позже, а когда попытки
+    /// кончатся — тишина и сообщение.
     pub(super) fn reopen(&mut self) {
         self.open_player();
         if self.audio.is_none() {
@@ -422,6 +441,7 @@ impl<A: Audio> Controller<A> {
             }
             return;
         }
+        // Трек грузится заново; play_at забывает место, поэтому возвращаем его.
         if let (Playback::Loading, Some(pos)) = (self.playback, self.queue.pos()) {
             let resume = self.resume.take();
             self.play_at(pos);

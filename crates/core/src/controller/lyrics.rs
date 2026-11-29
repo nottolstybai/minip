@@ -29,16 +29,16 @@ impl<A: Audio> Controller<A> {
         if !self.lyrics_wanted {
             return;
         }
-        let (Some(api), Some(track)) = (self.api.clone(), self.current()) else {
+        let (Some(api), Some(track)) = (&self.api, self.current()) else {
             return;
         };
-        let id = track.id.clone();
         if let Some((have, state)) = &self.lyrics
-            && *have == id
+            && *have == track.id
             && !matches!(state, LyricsState::Failed)
         {
             return;
         }
+        let (api, id) = (api.clone(), track.id.clone());
         self.lyrics_seq += 1;
         self.lyrics = Some((id.clone(), LyricsState::Loading));
         self.job(Job::Lyrics {
@@ -53,24 +53,22 @@ impl<A: Audio> Controller<A> {
         if seq != self.lyrics_seq || self.lyrics.is_none() {
             return;
         }
-        let (state, auth) = match res {
+        let (state, error) = match res {
             Ok(Some(l)) => (LyricsState::Ready(Arc::new(l)), None),
             Ok(None) => (LyricsState::Missing, None),
-            // Вход не действует: продлить его, как после любого 401.
-            Err(e) if e.kind == ErrorKind::Auth => (LyricsState::Failed, Some(e)),
-            // Текст — не главное: без сообщения, только в лог. Интерфейс сам
-            // напишет, что текст не загрузился.
-            Err(e) => {
-                self.log(e);
-                (LyricsState::Failed, None)
-            }
+            Err(e) => (LyricsState::Failed, Some(e)),
         };
         if let Some((_, s)) = &mut self.lyrics {
             *s = state;
         }
         self.mark(Changes::LYRICS);
-        if let Some(e) = auth {
-            self.fail(e);
+        match error {
+            // Вход не действует: продлить его, как после любого 401.
+            Some(e) if e.kind == ErrorKind::Auth => self.fail(e),
+            // Текст — не главное: без сообщения, только в лог. Что текст
+            // не загрузился, интерфейс напишет сам.
+            Some(e) => self.log(e),
+            None => {}
         }
     }
 }

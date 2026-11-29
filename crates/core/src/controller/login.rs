@@ -1,17 +1,18 @@
 //! Вход по коду устройства, его продление и аккаунт.
 
-use crate::Result;
 use crate::api::Api;
 use crate::auth::{DeviceCode, Poll};
 use crate::config::SavedToken;
 use crate::model::Account;
-use crate::{Error, ErrorKind};
+use crate::{Error, ErrorKind, Result};
 
 use super::{Audio, Changes, Controller, Job, Login, RefreshToken, SLOW_DOWN, Timer};
 
 impl<A: Audio> Controller<A> {
+    /// Новый код входа: ответы и таймеры прошлого больше не нужны.
     pub(super) fn request_code(&mut self) {
         self.login_seq += 1;
+        // «Вход истёк» остаётся на экране, пока не войдут.
         self.login = Login {
             expired: self.login.expired,
             ..Login::default()
@@ -22,7 +23,7 @@ impl<A: Audio> Controller<A> {
         self.mark(Changes::LOGIN);
     }
 
-    /// Ждём код и уже вошли — ответы с чужим номером не нужны.
+    /// Ответ или таймер прошлого кода — или уже вошли: не нужен.
     fn login_stale(&self, seq: u64) -> bool {
         seq != self.login_seq || self.api.is_some()
     }
@@ -71,6 +72,8 @@ impl<A: Audio> Controller<A> {
         if self.login_stale(seq) {
             return;
         }
+        // Окно спрятали, пока ждали ответ: опрос прекращаем, но состоявшийся вход
+        // принимаем.
         if !self.visible && !matches!(p, Poll::Done(_)) {
             self.drop_code();
             return;
@@ -79,16 +82,10 @@ impl<A: Audio> Controller<A> {
             Poll::SlowDown => {
                 if let Some(code) = &mut self.login.code {
                     code.interval += SLOW_DOWN;
-                    let interval = code.interval;
-                    self.after(interval, Timer::Poll(seq));
                 }
+                self.poll_later(seq);
             }
-            Poll::Pending => {
-                if let Some(code) = &self.login.code {
-                    let interval = code.interval;
-                    self.after(interval, Timer::Poll(seq));
-                }
-            }
+            Poll::Pending => self.poll_later(seq),
             Poll::Done(token) => {
                 if let Err(e) = self.store.save_token(&token) {
                     self.log(e);
@@ -108,7 +105,15 @@ impl<A: Audio> Controller<A> {
         }
     }
 
-    /// Код истёк, а его так и не ввели: молча берём новый.
+    /// Спросить сервер снова через интервал кода.
+    fn poll_later(&mut self, seq: u64) {
+        if let Some(code) = &self.login.code {
+            let interval = code.interval;
+            self.after(interval, Timer::Poll(seq));
+        }
+    }
+
+    /// Код истёк, а его так и не ввели: молча берём новый (скрытое окно — при показе).
     pub(super) fn code_expired(&mut self, seq: u64) {
         if self.login_stale(seq) || self.login.code.is_none() {
             return;
@@ -120,6 +125,7 @@ impl<A: Audio> Controller<A> {
         }
     }
 
+    /// Забыть код: новый возьмём, когда окно покажут.
     fn drop_code(&mut self) {
         self.login.code = None;
         self.mark(Changes::LOGIN);
