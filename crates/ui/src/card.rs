@@ -5,6 +5,8 @@
 //! любой из частей (так устроен gpui), поэтому в нём только раскладка кэшированных
 //! частей. Клавиши слушает строка ввода, состояние плеера показывают части.
 
+mod palette;
+
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -24,6 +26,7 @@ use crate::look::{self, FONT, LINE, Look, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
 use crate::views::hero::{self, Hero};
 use crate::views::line::Line;
 use crate::views::list::{Item, List, Picked, Row};
+use crate::views::login::Login;
 use crate::views::title::Title;
 use crate::views::toast::Toast;
 use crate::views::viz::Viz;
@@ -50,6 +53,8 @@ enum Mode {
     Own,
     /// Результаты поиска: в строке что-то напечатано.
     Search,
+    /// Палитра команд (Ctrl+K): строка ввода ищет по командам.
+    Palette,
 }
 
 /// Что из «своего» стоит за строкой списка: что делать, когда её выбрали.
@@ -60,7 +65,12 @@ enum Own {
 
 /// Изменения плеера, от которых меняется список.
 fn list_changes() -> Changes {
-    Changes::SEARCH | Changes::QUEUE | Changes::PLAYBACK | Changes::WAVE
+    Changes::SEARCH
+        | Changes::QUEUE
+        | Changes::PLAYBACK
+        | Changes::WAVE
+        | Changes::SHUFFLE
+        | Changes::ACCOUNT
 }
 
 /// Смена цветов между треками: от прежнего вида к новому.
@@ -78,8 +88,14 @@ pub struct Card {
     toast: Entity<Toast>,
     line: Entity<Line>,
     list: Entity<List>,
+    /// Экран входа: вместо шапки и визуализатора, пока человек не вошёл.
+    login: Entity<Login>,
     input: Entity<InputState>,
     mode: Mode,
+    /// Идёт запись глобального сочетания в палитре.
+    recording: Option<palette::Recording>,
+    /// Что не так с каждым глобальным сочетанием (занято другой программой…).
+    hotkey_errors: [Option<String>; HotkeyAction::COUNT],
     /// Последний поиск шёл (`searching`): чтобы заметить, когда он закончится.
     was_searching: bool,
     /// Запрос, поиск по которому закончился. Пока запрос не тот (его ещё печатают
@@ -118,12 +134,18 @@ impl Card {
         let title = cx.new(|cx| Title::new(host.clone(), &viz, title_room(pinned), cx));
         let toast = cx.new(Toast::new);
         let list = cx.new(List::new);
+        let login = cx.new(|cx| Login::new(host.clone(), cx));
 
         let subscriptions = vec![
             cx.subscribe_in(
                 &input,
                 window,
                 |card, input, event: &InputEvent, window, cx| match event {
+                    // В палитре строка ищет по командам, а не по музыке.
+                    InputEvent::Change if card.mode == Mode::Palette => {
+                        card.refresh_list(cx);
+                        card.list.update(cx, |list, cx| list.select(0, cx));
+                    }
                     InputEvent::Change => {
                         let query = input.read(cx).text().to_string();
                         let empty = query.is_empty();
@@ -155,7 +177,9 @@ impl Card {
         ];
 
         let (tx, mut rx) = mpsc::unbounded();
-        let hotkeys = register_hotkeys(&settings);
+        let (hotkeys, hotkey_errors) = register_hotkeys(&settings);
+        let problem = hotkey_errors[HotkeyAction::ToggleWindow.index()].clone();
+        hero.update(cx, |hero, cx| hero.set_hotkey_problem(problem, cx));
         if let Some(h) = &hotkeys {
             let tx = tx.clone();
             h.on_press(move |a| {
@@ -216,8 +240,11 @@ impl Card {
             toast,
             line,
             list,
+            login,
             input,
             mode: Mode::Player,
+            recording: None,
+            hotkey_errors,
             was_searching: false,
             searched: None,
             settings,
@@ -271,6 +298,13 @@ impl Card {
         if self.mode != Mode::Player && changed.intersects(list_changes()) {
             self.refresh_list(cx);
         }
+        // Вошли или вышли: экран входа сменяется плеером и обратно.
+        if changed.contains(Changes::AUTH) {
+            if self.mode != Mode::Palette {
+                self.set_mode(Mode::Player, cx);
+            }
+            cx.notify();
+        }
     }
 
     // ——— Список ———
@@ -279,6 +313,9 @@ impl Card {
     fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         let was = self.mode;
         self.mode = mode;
+        if mode != Mode::Palette {
+            self.recording = None;
+        }
         let listed = mode != Mode::Player;
         self.viz.update(cx, |viz, cx| viz.set_dim(listed, cx));
         if listed {
@@ -314,6 +351,7 @@ impl Card {
     fn items(&self, cx: &App) -> Vec<Item> {
         match self.mode {
             Mode::Player => Vec::new(),
+            Mode::Palette => self.palette_items(cx),
             Mode::Own => own_items(self.own_rows(cx).into_iter().map(|(_, row)| row)),
             Mode::Search => {
                 let ctl = self.host.read(cx).ctl();
@@ -362,6 +400,7 @@ impl Card {
     fn activate(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.mode {
             Mode::Player => {}
+            Mode::Palette => self.palette_activate(row, window, cx),
             Mode::Own => {
                 if let Some((own, _)) = self.own_rows(cx).into_iter().nth(row) {
                     self.run_own(own, window, cx);
@@ -462,7 +501,7 @@ impl Card {
     /// Enter: на экране входа — открыть сайт; в списке — выбранная строка.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ctl = self.host.read(cx).ctl();
-        if !ctl.signed_in() {
+        if !ctl.signed_in() && self.mode != Mode::Palette {
             match &ctl.login().code {
                 Some(code) => cx.open_url(&code.verification_url),
                 None => self.command(Command::RequestCode, cx),
@@ -482,7 +521,15 @@ impl Card {
 
     /// Esc: сначала очистить строку, потом закрыть список, потом спрятать окно.
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).text().len() != 0 {
+        let empty = self.input.read(cx).text().len() == 0;
+        if self.mode == Mode::Palette {
+            // В палитре Esc сначала стирает запрос, потом закрывает её.
+            if empty {
+                self.done(window, cx);
+            } else {
+                self.input.update(cx, |input, cx| input.clean(window, cx));
+            }
+        } else if !empty {
             self.input.update(cx, |input, cx| input.clean(window, cx));
             self.set_mode(Mode::Player, cx);
         } else if self.mode == Mode::Own {
@@ -501,6 +548,13 @@ impl Card {
                 }
             }
             _ => self.list.update(cx, |list, cx| list.select_next(cx)),
+        }
+    }
+
+    /// Открыть «Твоё».
+    fn open_own(&mut self, cx: &mut Context<Self>) {
+        if self.host.read(cx).ctl().signed_in() {
+            self.set_mode(Mode::Own, cx);
         }
     }
 
@@ -573,6 +627,13 @@ impl Card {
     }
 
     fn outside(&mut self, event: Outside, window: &mut Window, cx: &mut Context<Self>) {
+        // Во время записи сочетания нажали уже назначенное: система отдала его как
+        // сочетание, а не как клавиши. Действие не выполняем, говорим, что занято.
+        if let (Outside::Hotkey(action), true) = (&event, self.recording.is_some()) {
+            self.record_problem(Some(format!("Уже назначено: {}", action.label())));
+            self.refresh_list(cx);
+            return;
+        }
         match event {
             // Закреплённое окно не в фокусе: сочетание возвращает ему фокус, а не прячет.
             Outside::Hotkey(HotkeyAction::ToggleWindow)
@@ -705,20 +766,25 @@ fn clock(ms: u64) -> String {
 
 /// Зарегистрировать глобальные сочетания из настроек. Занятое другой программой
 /// сочетание — не повод не запускаться: оно просто не сработает.
-fn register_hotkeys(settings: &Settings) -> Option<Hotkeys> {
+fn register_hotkeys(
+    settings: &Settings,
+) -> (Option<Hotkeys>, [Option<String>; HotkeyAction::COUNT]) {
+    let mut errors: [Option<String>; HotkeyAction::COUNT] = Default::default();
     let mut hotkeys = match Hotkeys::new() {
         Ok(h) => h,
         Err(e) => {
             eprintln!("minip: {e}");
-            return None;
+            errors[HotkeyAction::ToggleWindow.index()] = Some(e.to_string());
+            return (None, errors);
         }
     };
     for action in HotkeyAction::ALL {
         if let Err(e) = hotkeys.set(action, settings.hotkey(action)) {
             eprintln!("minip: {e}");
+            errors[action.index()] = Some(e.to_string());
         }
     }
-    Some(hotkeys)
+    (Some(hotkeys), errors)
 }
 
 impl Render for Card {
@@ -757,25 +823,34 @@ impl Render for Card {
             .right_0()
             .bottom_0()
             .h(px(LINE));
-        let mut card = div()
+        let card = div()
             .size_full()
             .relative()
             .bg(cx.global::<Look>().bg)
             .text_color(TEXT)
-            .font_family(FONT)
-            .child(self.viz.clone().cached(viz));
+            .font_family(FONT);
+        // Над строкой ввода — вся карточка.
+        let above = || {
+            StyleRefinement::default()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom(px(LINE))
+        };
+        // Пока человек не вошёл, вместо плеера — экран входа.
+        if self.mode == Mode::Player && !self.host.read(cx).ctl().signed_in() {
+            return card
+                .child(self.login.clone().cached(above()))
+                .child(self.line.clone().cached(bottom));
+        }
+        let mut card = card.child(self.viz.clone().cached(viz));
         card = if self.mode == Mode::Player {
             card.child(self.hero.clone().cached(top))
                 .child(self.title.clone().cached(title))
         } else {
             // Список — на месте шапки, поверх приглушённого визуализатора.
-            let list = StyleRefinement::default()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom(px(LINE));
-            card.child(self.list.clone().cached(list))
+            card.child(self.list.clone().cached(above()))
         };
         card.child(self.toast.clone().cached(toast))
             .child(self.line.clone().cached(bottom))

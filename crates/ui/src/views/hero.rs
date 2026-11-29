@@ -5,13 +5,13 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use gpui_kit::*;
-use minip_core::ErrorKind;
-use minip_core::controller::{Changes, Controller, Notice, Playback, Source};
+use minip_core::controller::{Changes, Controller, Playback, Source};
 use minip_core::cover::Cover;
 
 use crate::host::{Changed, Host};
 use crate::icons;
 use crate::look::{DIM, ERROR, Look, REST};
+use crate::notices::{self, Tone};
 use crate::views::viz::{Second, Viz};
 
 /// Отступ шапки от краёв карточки.
@@ -32,6 +32,8 @@ pub struct Hero {
     /// От какой обложки картинка: чтобы не пересобирать её на каждое изменение.
     picture_of: Option<Arc<Cover>>,
     pinned: bool,
+    /// Что не так с сочетанием «показать / скрыть окно»: без него окно не вернуть.
+    hotkey_problem: Option<String>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -51,6 +53,7 @@ impl Hero {
             | Changes::WAVE
             | Changes::COVER
             | Changes::NOTICE
+            | Changes::ACCOUNT
             | Changes::SHUFFLE;
         let changed = cx.subscribe_in(
             &host,
@@ -74,6 +77,7 @@ impl Hero {
             picture: None,
             picture_of: None,
             pinned,
+            hotkey_problem: None,
             _subscriptions: [changed, second, look],
         };
         this.take_cover(window, cx);
@@ -83,6 +87,13 @@ impl Hero {
     pub fn set_pinned(&mut self, pinned: bool, cx: &mut Context<Self>) {
         self.pinned = pinned;
         cx.notify();
+    }
+
+    pub fn set_hotkey_problem(&mut self, problem: Option<String>, cx: &mut Context<Self>) {
+        if self.hotkey_problem != problem {
+            self.hotkey_problem = problem;
+            cx.notify();
+        }
     }
 
     /// Взять у плеера новую обложку и освободить прежнюю.
@@ -120,7 +131,12 @@ impl Render for Hero {
         let c = self.host.read(cx).ctl();
         let (_, artist) = headline(c);
         let sub = sub_line(c);
-        let note = notice(c);
+        // Одно сообщение: ошибка плеера, иначе беда с сочетанием, иначе «без Плюса».
+        let note = notices::pick(
+            c.notice(),
+            self.hotkey_problem.as_deref(),
+            c.account().map(|a| a.has_plus),
+        );
         let accent = cx.global::<Look>().accent();
 
         let cover = match &self.picture {
@@ -160,12 +176,15 @@ impl Render for Hero {
                     .truncate()
                     .child(sub)
             }))
-            .children(note.map(|text| {
+            .children(note.map(|note| {
                 div()
                     .text_size(px(12.))
-                    .text_color(ERROR)
+                    .text_color(match note.tone {
+                        Tone::Error => ERROR,
+                        Tone::Hint => DIM,
+                    })
                     .truncate()
-                    .child(text)
+                    .child(note.text)
             }));
 
         div()
@@ -256,14 +275,4 @@ fn sub_line(c: &Controller) -> Option<SharedString> {
         }
     }
     Some(s.into())
-}
-
-fn notice(c: &Controller) -> Option<&'static str> {
-    Some(match c.notice()? {
-        Notice::TrackFailed => "Трек не загрузился — играю следующий",
-        Notice::Failed(ErrorKind::Audio) => "Нет звука: не получилось открыть устройство",
-        Notice::Failed(ErrorKind::Network) => "Нет связи",
-        Notice::Failed(ErrorKind::Server) => "Сервер не ответил",
-        Notice::Failed(_) => "Не получилось",
-    })
 }

@@ -20,6 +20,8 @@ actions!(
         Back,
         SelectNext,
         SelectPrev,
+        OpenPalette,
+        OpenHotkeys,
         Nothing,
     ]
 );
@@ -35,6 +37,8 @@ pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-p", TogglePin, Some(CARD)),
         KeyBinding::new("ctrl-s", ToggleShuffle, Some(CARD)),
+        KeyBinding::new("ctrl-k", OpenPalette, Some(CARD)),
+        KeyBinding::new("ctrl-,", OpenHotkeys, Some(CARD)),
         KeyBinding::new("alt-right", NextTrack, Some(CARD)),
         KeyBinding::new("alt-left", PrevTrack, Some(CARD)),
         KeyBinding::new("alt-up", VolumeUp, Some(CARD)),
