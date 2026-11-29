@@ -32,12 +32,7 @@ impl Track {
 
     /// Адрес обложки размером `size`×`size` пикселей.
     pub fn cover_url(&self, size: u32) -> Option<String> {
-        let uri = self.cover_uri.as_deref()?;
-        Some(format!(
-            "https://{}",
-            uri.trim_start_matches("https://")
-                .replace("%%", &format!("{size}x{size}"))
-        ))
+        cover_url(self.cover_uri.as_deref()?, size)
     }
 
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
@@ -109,6 +104,11 @@ pub struct Playlist {
 }
 
 impl Playlist {
+    /// Адрес обложки размером `size`×`size` пикселей.
+    pub fn cover_url(&self, size: u32) -> Option<String> {
+        cover_url(self.cover_uri.as_deref()?, size)
+    }
+
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
         let kind = v.get("kind")?.as_u64()?;
         // Обложка своего плейлиста — картинка (`uri`), собранного из треков — мозаика
@@ -200,4 +200,13 @@ pub struct StreamInfo {
     pub url: String,
     pub codec: String,
     pub bitrate_kbps: u32,
+}
+
+/// Адрес обложки из шаблона Яндекса (`%%` вместо размера, иногда без схемы).
+fn cover_url(uri: &str, size: u32) -> Option<String> {
+    Some(format!(
+        "https://{}",
+        uri.trim_start_matches("https://")
+            .replace("%%", &format!("{size}x{size}"))
+    ))
 }

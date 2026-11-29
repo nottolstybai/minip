@@ -20,7 +20,7 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -102,6 +102,8 @@ pub struct Search {
 #[derive(Debug, Default)]
 pub struct Own {
     pub playlists: Vec<Playlist>,
+    /// Обложки первых плейлистов (по `kind`): их показывает полка на старте.
+    pub covers: HashMap<u64, Arc<Cover>>,
     /// Список запрошен, ответа ещё нет.
     pub loading: bool,
     /// Последняя загрузка не удалась.
@@ -381,6 +383,7 @@ impl<A: Audio> Controller<A> {
                 result,
             } => self.rated(seq, rate, track_id, from, result),
             Done::Playlists(seq, r) => self.playlists_ready(seq, r),
+            Done::PlaylistCover(seq, kind, r) => self.playlist_cover_ready(seq, kind, r),
             Done::Collection(seq, source, r) => self.collection_ready(seq, source, r),
             Done::WaveFeedback(Ok(())) => {}
             // Волна без отзыва играет дальше: человеку об этом знать незачем.

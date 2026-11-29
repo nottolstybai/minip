@@ -319,6 +319,7 @@ impl Card {
         };
         // Обложка могла прийти раньше окна: цвета — сразу её.
         card.recolor(window, cx);
+        card.load_shelf(cx);
         if start.lyrics {
             card.toggle_lyrics(cx);
         }
@@ -378,6 +379,7 @@ impl Card {
             if self.mode != Mode::Palette {
                 self.set_mode(Mode::Player, cx);
             }
+            self.load_shelf(cx);
             cx.notify();
         }
     }
@@ -659,6 +661,16 @@ impl Card {
         }
     }
 
+    /// Список своих плейлистов для полки на старте: после входа он нужен сразу.
+    /// Спрятанному окну полка не нужна: грузим, когда его покажут.
+    fn load_shelf(&mut self, cx: &mut Context<Self>) {
+        let ctl = self.host.read(cx).ctl();
+        let have = !ctl.own().playlists.is_empty() || ctl.own().loading;
+        if self.visible && ctl.signed_in() && !have {
+            self.command(Command::LoadOwn, cx);
+        }
+    }
+
     /// Ctrl+T: текст песни на месте шапки, от визуализатора остаётся шкала трека.
     pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
         self.lyrics_shown = !self.lyrics_shown;
@@ -834,6 +846,7 @@ impl Card {
         if !self.visible {
             self.visible = true;
             self.command(Command::SetVisible(true), cx);
+            self.load_shelf(cx);
             if self.lyrics_shown {
                 self.command(Command::ShowLyrics(true), cx);
             }
@@ -1116,6 +1129,17 @@ impl Render for Card {
             return card
                 .child(drag_zone(LINE))
                 .child(self.login.clone().cached(above()))
+                .child(self.line.clone().cached(bottom));
+        }
+        // Ничего не играет: на месте визуализатора полка своего, его самого нет.
+        let ctl = self.host.read(cx).ctl();
+        let idle = ctl.current().is_none() && !ctl.wave_starting();
+        if self.mode == Mode::Player && idle {
+            return card
+                .child(drag_zone(LINE))
+                .child(self.hero.clone().cached(above()))
+                .child(self.title.clone().cached(title))
+                .child(self.toast.clone().cached(toast))
                 .child(self.line.clone().cached(bottom));
         }
         let mut card = card.child(self.viz.clone().cached(viz));

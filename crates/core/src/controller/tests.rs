@@ -1611,3 +1611,57 @@ fn lyrics_of_a_track_already_gone_are_dropped() {
     rig.done(Done::Lyrics(old, Ok(Some(words("чужой")))));
     assert!(matches!(rig.c.lyrics(), Some(LyricsState::Loading)));
 }
+
+#[test]
+fn the_first_playlists_get_their_covers() {
+    let mut rig = Rig::new();
+    let account = account_seq(&rig);
+    rig.done(Done::Account(account, Ok(me())));
+    rig.cmd(Command::LoadOwn);
+    let seq = rig.job(|j| match j {
+        Job::Playlists { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    // Десять плейлистов, у второго обложки нет.
+    let lists = (0..10)
+        .map(|k| Playlist {
+            cover_uri: (k != 1).then(|| format!("avatars.yandex.net/{k}/%%")),
+            ..playlist(k, "Плейлист")
+        })
+        .collect();
+    rig.done(Done::Playlists(seq, Ok(lists)));
+    let mut covers: Vec<_> = rig
+        .fx
+        .jobs
+        .iter()
+        .filter_map(|j| match j {
+            Job::PlaylistCover { kind, url, .. } => Some((*kind, url.clone())),
+            _ => None,
+        })
+        .collect();
+    covers.sort();
+    assert_eq!(
+        covers.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        [0, 2, 3, 4, 5, 6, 7],
+        "первые восемь, у кого обложка есть"
+    );
+    assert_eq!(covers[0].1, "https://avatars.yandex.net/0/100x100");
+
+    let cover = |r: u8| {
+        Arc::new(Cover {
+            rgba: vec![r, 0, 0, 255],
+            width: 1,
+            height: 1,
+            palette: crate::cover::Palette {
+                accents: vec![[r, 0, 0]],
+                background: [0, 0, 0],
+            },
+        })
+    };
+    rig.done(Done::PlaylistCover(seq, 2, Ok(cover(1))));
+    assert!(rig.changed(Changes::OWN));
+    assert!(rig.c.own().covers.contains_key(&2));
+    // Ответ на прошлую загрузку списка не нужен.
+    rig.done(Done::PlaylistCover(seq - 1, 3, Ok(cover(2))));
+    assert!(!rig.c.own().covers.contains_key(&3));
+}

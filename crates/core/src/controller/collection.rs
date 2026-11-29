@@ -1,5 +1,8 @@
 //! Своя коллекция: лайки и дизлайки, «Мне нравится», плейлисты и отзывы волне.
 
+use std::sync::Arc;
+
+use crate::cover::Cover;
 use crate::model::{Playlist, Track, WaveEvent};
 use crate::{ErrorKind, Result};
 
@@ -184,6 +187,7 @@ impl<A: Audio> Controller<A> {
             Ok(playlists) => {
                 self.own.playlists = playlists;
                 self.own.failed = false;
+                self.fetch_playlist_covers();
             }
             Err(e) => {
                 self.own.failed = true;
@@ -309,6 +313,46 @@ impl<A: Audio> Controller<A> {
         if let Some(t) = self.queue.current() {
             let track_id = t.full_id();
             self.wave_send(WaveEvent::Skipped { track_id, played });
+        }
+    }
+}
+
+/// Сколько первых плейлистов получают обложку: на полку больше не влезает.
+const SHELF: usize = 8;
+/// Сторона обложки плейлиста: плитка на полке — около 60 пикселей.
+const SHELF_COVER: u32 = 100;
+
+impl<A: Audio> Controller<A> {
+    /// Обложки первых плейлистов, которых ещё нет.
+    fn fetch_playlist_covers(&mut self) {
+        let wanted: Vec<_> = self
+            .own
+            .playlists
+            .iter()
+            .take(SHELF)
+            .filter(|p| !self.own.covers.contains_key(&p.kind))
+            .filter_map(|p| Some((p.kind, p.cover_url(SHELF_COVER)?)))
+            .collect();
+        for (kind, url) in wanted {
+            self.job(Job::PlaylistCover {
+                seq: self.own_seq,
+                kind,
+                url,
+            });
+        }
+    }
+
+    pub(super) fn playlist_cover_ready(&mut self, seq: u64, kind: u64, res: Result<Arc<Cover>>) {
+        if seq != self.own_seq {
+            return;
+        }
+        match res {
+            Ok(cover) => {
+                self.own.covers.insert(kind, cover);
+                self.mark(Changes::OWN);
+            }
+            // Без обложки плитка покажет значок: только в лог.
+            Err(e) => self.log(e),
         }
     }
 }

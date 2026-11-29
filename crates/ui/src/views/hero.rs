@@ -1,6 +1,7 @@
 //! Шапка карточки: обложка, название, исполнители, источник и время, значок
 //! «Закреплено».
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -26,6 +27,13 @@ const PIN_SIZE: f32 = 14.0;
 /// Сердце справа и место, которое оно отнимает у названия.
 const HEART: f32 = 22.0;
 pub const HEART_ROOM: f32 = HEART + GAP;
+/// Полка на старте: сколько плиток, их сторона, зазор, значок без обложки и отступ
+/// снизу.
+const SHELF_TILES: usize = 5;
+const SHELF_TILE: f32 = 68.0;
+const SHELF_GAP: f32 = 16.0;
+const SHELF_ICON: f32 = 24.0;
+const SHELF_BOTTOM: f32 = 14.0;
 
 pub struct Hero {
     host: Entity<Host>,
@@ -34,6 +42,8 @@ pub struct Hero {
     /// От какой обложки картинка: чтобы не пересобирать её на каждое изменение.
     picture_of: Option<Arc<Cover>>,
     pinned: bool,
+    /// Обложки плейлистов на полке (по `kind`) и от какой обложки каждая.
+    shelf: HashMap<u64, (Arc<Cover>, Arc<RenderImage>)>,
     /// Что не так с сочетанием «показать / скрыть окно»: без него окно не вернуть.
     hotkey_problem: Option<String>,
     _subscriptions: [Subscription; 3],
@@ -57,13 +67,17 @@ impl Hero {
             | Changes::NOTICE
             | Changes::ACCOUNT
             | Changes::LIKES
-            | Changes::SHUFFLE;
+            | Changes::SHUFFLE
+            | Changes::OWN;
         let changed = cx.subscribe_in(
             &host,
             window,
             move |this, _, event: &Changed, window, cx| {
                 if event.0.contains(Changes::COVER) {
                     this.take_cover(window, cx);
+                }
+                if event.0.contains(Changes::OWN) {
+                    this.take_shelf(window, cx);
                 }
                 if event.0.intersects(mine) {
                     cx.notify();
@@ -81,6 +95,7 @@ impl Hero {
             picture_of: None,
             pinned,
             hotkey_problem: None,
+            shelf: HashMap::new(),
             _subscriptions: [changed, second, look],
         };
         this.take_cover(window, cx);
@@ -102,6 +117,37 @@ impl Hero {
     /// Обложка, готовая к показу: её же показывает текст песни.
     pub fn picture(&self) -> Option<Arc<RenderImage>> {
         self.picture.clone()
+    }
+
+    /// Картинки для новых обложек плейлистов; ушедшие — освободить.
+    fn take_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covers = &self.host.read(cx).ctl().own().covers;
+        let gone: Vec<u64> = self
+            .shelf
+            .iter()
+            .filter(|(kind, (cover, _))| !covers.get(kind).is_some_and(|c| Arc::ptr_eq(c, cover)))
+            .map(|(kind, _)| *kind)
+            .collect();
+        let fresh: Vec<_> = covers
+            .iter()
+            .filter(|(kind, cover)| {
+                !self
+                    .shelf
+                    .get(kind)
+                    .is_some_and(|(have, _)| Arc::ptr_eq(have, cover))
+            })
+            .map(|(kind, cover)| (*kind, cover.clone()))
+            .collect();
+        for kind in gone {
+            if let Some((_, old)) = self.shelf.remove(&kind) {
+                cx.drop_image(old, Some(window));
+            }
+        }
+        for (kind, cover) in fresh {
+            if let Some(p) = picture(&cover) {
+                self.shelf.insert(kind, (cover, p));
+            }
+        }
     }
 
     /// Взять у плеера новую обложку и освободить прежнюю.
@@ -237,9 +283,9 @@ impl Render for Hero {
                     .child(note.text)
             }));
 
-        div()
+        let row = div()
             .relative()
-            .size_full()
+            .w_full()
             .px(px(PAD))
             .pt(px(PAD))
             .flex()
@@ -264,16 +310,101 @@ impl Render for Hero {
                         host.update(cx, |host, cx| host.command(Command::ToggleLike, cx));
                     })
                     .child(icons::icon(data, HEART).text_color(color))
-            }))
-            // Окно закреплено: булавка в углу.
-            .children(self.pinned.then(|| {
-                icons::icon(icons::PIN, PIN_SIZE)
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(14.))
-                    .text_color(accent)
-            }))
+            }));
+        // Окно закреплено: булавка в углу.
+        let pin = self.pinned.then(|| {
+            icons::icon(icons::PIN, PIN_SIZE)
+                .absolute()
+                .top(px(12.))
+                .right(px(14.))
+                .text_color(accent)
+        });
+        // Ничего не играет: под волной — полка своего: «Мне нравится» и плейлисты.
+        let shelf = idle.then(|| self.shelf(c, accent));
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(row)
+            .child(div().flex_1())
+            .children(shelf)
+            .children(pin)
     }
+}
+
+impl Hero {
+    /// Полка: «Мне нравится» и первые плейлисты, клик включает.
+    fn shelf(&self, c: &Controller, accent: Rgba) -> Div {
+        let liked = {
+            let host = self.host.clone();
+            tile(
+                div()
+                    .bg(Rgba { a: 0.22, ..accent })
+                    .child(icons::icon(icons::HEART, SHELF_ICON).text_color(accent)),
+                "Мне нравится".into(),
+                move |cx| host.update(cx, |host, cx| host.command(Command::PlayLiked, cx)),
+            )
+        };
+        let lists = c
+            .own()
+            .playlists
+            .iter()
+            .take(SHELF_TILES - 1)
+            .enumerate()
+            .map(|(i, p)| {
+                let face = match self.shelf.get(&p.kind) {
+                    Some((_, picture)) => div().child(
+                        img(ImageSource::Render(picture.clone()))
+                            .size(px(SHELF_TILE))
+                            .rounded(px(6.)),
+                    ),
+                    None => div()
+                        .bg(REST)
+                        .child(icons::icon(icons::PLAYLIST, SHELF_ICON).text_color(DIM)),
+                };
+                let host = self.host.clone();
+                tile(face, p.title.clone().into(), move |cx| {
+                    host.update(cx, |host, cx| host.command(Command::PlayPlaylist(i), cx))
+                })
+            });
+        div()
+            .flex()
+            .gap(px(SHELF_GAP))
+            .px(px(PAD))
+            .pb(px(SHELF_BOTTOM))
+            .child(liked)
+            .children(lists)
+    }
+}
+
+/// Плитка полки: квадрат (обложка или значок) и подпись под ним.
+fn tile(face: Div, title: SharedString, play: impl Fn(&mut App) + 'static) -> Div {
+    div()
+        .w(px(SHELF_TILE))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| play(cx))
+        .child(
+            face.size(px(SHELF_TILE))
+                .rounded(px(6.))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center(),
+        )
+        // Подпись может зайти в зазор до соседней плитки: так «Мне нравится» влезает.
+        .child(
+            div()
+                .w(px(SHELF_TILE + SHELF_GAP - 4.0))
+                .text_size(px(11.))
+                .text_color(DIM)
+                .truncate()
+                .child(title),
+        )
 }
 
 fn clock(ms: u64) -> String {

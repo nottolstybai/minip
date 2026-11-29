@@ -117,6 +117,8 @@ pub enum Done<T = Loaded> {
         result: Result<()>,
     },
     Playlists(u64, Result<Vec<Playlist>>),
+    /// Обложка плейлиста с этим `kind`.
+    PlaylistCover(u64, u64, Result<Arc<Cover>>),
     /// Треки «Мне нравится» или плейлиста — новая очередь.
     Collection(u64, Source, Result<Vec<Track>>),
     /// Отзыв волне ушёл (или нет — тогда только в лог).
@@ -215,6 +217,12 @@ pub enum Job {
         ticket: Ticket,
         url: String,
     },
+    /// Обложка плейлиста для полки на старте.
+    PlaylistCover {
+        seq: u64,
+        kind: u64,
+        url: String,
+    },
     /// Лайкнутые и дизлайкнутые id.
     Ratings {
         seq: u64,
@@ -304,6 +312,9 @@ impl Job {
                 api.stream(&track_id).and_then(|s| Player::load(&s.url)),
             ),
             Job::Cover { ticket, url } => Done::Cover(ticket, cover::load(&url).map(Arc::new)),
+            Job::PlaylistCover { seq, kind, url } => {
+                Done::PlaylistCover(seq, kind, cover::load(&url).map(Arc::new))
+            }
             Job::Ratings { seq, api, uid } => Done::Ratings(
                 seq,
                 api.liked_ids(&uid)
