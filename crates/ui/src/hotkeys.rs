@@ -205,6 +205,16 @@ mod tests {
         stroke(key, false, false, false, false)
     }
 
+    /// Чего ждать от сочетания с одним Alt. На macOS это Option, а Option с клавишей
+    /// печатает символ: ядро там требует ещё ⌘ или ⌃ (`hotkey::from_press`).
+    fn alt_only(spec: &str) -> Recorded {
+        if cfg!(target_os = "macos") {
+            Recorded::NeedsModifier
+        } else {
+            Recorded::Set(spec.into())
+        }
+    }
+
     fn set(action: Action, k: &Keystroke) -> Recorded {
         record(action, k, &Settings::default())
     }
@@ -235,7 +245,6 @@ mod tests {
     fn presses_become_specs() {
         let cases = [
             (stroke("y", true, false, true, false), "control+shift+KeyY"),
-            (stroke("1", false, true, false, false), "alt+Digit1"),
             (stroke("f5", true, false, false, false), "control+F5"),
             (
                 stroke("right", true, true, false, false),
@@ -250,6 +259,8 @@ mod tests {
                 "{k:?}"
             );
         }
+        let k = stroke("1", false, true, false, false);
+        assert_eq!(set(Action::PlayPause, &k), alt_only("alt+Digit1"));
     }
 
     #[test]
@@ -261,10 +272,7 @@ mod tests {
             Recorded::Set("control+shift+Digit1".into())
         );
         let k = stroke("?", false, true, false, false);
-        assert_eq!(
-            set(Action::PlayPause, &k),
-            Recorded::Set("alt+shift+Slash".into())
-        );
+        assert_eq!(set(Action::PlayPause, &k), alt_only("alt+shift+Slash"));
         // Русская заглавная на клавише знака.
         let k = stroke("Х", true, false, false, false);
         assert_eq!(
