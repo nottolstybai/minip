@@ -18,15 +18,22 @@ use crate::look::{Look, SEEK_ZONE, TRACK, VIZ_HEIGHT, VIZ_INSET, WIDTH};
 
 /// Полосок спектра; эквалайзер складывает их по две в столбик.
 const BARS: usize = 52;
-/// Размер холста: карточка не меняет размер, поэтому он известен заранее.
+/// Холст эффекта — над шкалой трека. Карточка не меняет размер, поэтому он известен
+/// заранее.
 const W: f32 = WIDTH - 2.0 * VIZ_INSET;
+const H: f32 = VIZ_HEIGHT - SEEK_ZONE;
 /// Высота под текстом песни: только шкала трека, без эффекта.
 pub const BARE: f32 = SEEK_ZONE;
+/// Сверху визуализатор растворяется в фоне под шапкой: точки проявляются полностью
+/// на такой высоте от верха.
+const FADE: f32 = 0.45 * VIZ_HEIGHT;
 /// Точку с непрозрачностью ниже этой глаз не видит.
 const FAINT: f32 = 0.02;
-/// Толщина шкалы трека.
+/// Толщина шкалы трека; под мышью она толще.
 const BAR: f32 = 3.0;
 const BAR_HOVER: f32 = 5.0;
+/// Непрозрачность сыгранной части шкалы на паузе.
+const BAR_FROZEN: f32 = 0.6;
 /// Под мышью: докуда перемотает клик.
 const HOVER: Rgba = Rgba {
     r: 1.0,
@@ -64,14 +71,15 @@ pub struct Viz {
     effect: Box<dyn Effect>,
     /// Фигуры последнего кадра. Буфер живёт между кадрами.
     scene: Scene,
+    /// Пауза: картинка застыла и приглушена.
     frozen: bool,
+    /// Трек играет или на паузе: шкалу можно перематывать.
     seekable: bool,
     /// Поверх лежит список: картинка приглушена, шкала не перематывает.
     dim: bool,
-    /// Под текстом песни: только шкала трека, эффект не считается и не рисуется.
+    /// Под текстом песни: только шкала трека, эффект не считается и не рисуется,
+    /// сцена пуста.
     bare: bool,
-    /// Высота: обычная или [`BARE`].
-    height: f32,
     /// Докуда закрашена шкала, в пикселях: без эффекта кадр нужен, только когда
     /// она сдвинулась.
     bar_px: i32,
@@ -80,6 +88,7 @@ pub struct Viz {
     /// Сколько трека сыграно, 0..1.
     progress: f32,
     duration: Duration,
+    /// Секунда трека, о которой уже сообщили ([`Second`]).
     second: u64,
     /// Следующий кадр уже заказан.
     scheduled: bool,
@@ -88,47 +97,9 @@ pub struct Viz {
     last_frame: Option<Instant>,
     /// Меньше этого с прошлого кадра — пропускаем кадр монитора.
     gap: Duration,
-    /// Счётчик для замеров (`--fps`): сколько кадров монитора пришло и сколько
-    /// из них нарисовано за секунду.
+    /// Счётчик для замеров (`--fps`).
     meter: Option<Meter>,
     _subscriptions: [Subscription; 2],
-}
-
-struct Meter {
-    since: Instant,
-    ticks: u32,
-    frames: u32,
-    /// Сколько заняла наша часть кадров: разбор звука и сборка фигур.
-    work: Duration,
-}
-
-impl Meter {
-    fn new() -> Self {
-        Self {
-            since: Instant::now(),
-            ticks: 0,
-            frames: 0,
-            work: Duration::ZERO,
-        }
-    }
-
-    /// Кадр монитора; `work` — сколько заняла подготовка кадра, если его рисуем.
-    fn count(&mut self, work: Option<Duration>) {
-        self.ticks += 1;
-        if let Some(work) = work {
-            self.frames += 1;
-            self.work += work;
-        }
-        if self.since.elapsed() >= Duration::from_secs(1) {
-            eprintln!(
-                "fps: monitor={} drawn={} step_us={}",
-                self.ticks,
-                self.frames,
-                self.work.as_micros() / u128::from(self.frames.max(1))
-            );
-            *self = Self::new();
-        }
-    }
 }
 
 impl EventEmitter<Second> for Viz {}
@@ -158,7 +129,6 @@ impl Viz {
             seekable: false,
             dim: false,
             bare: false,
-            height: VIZ_HEIGHT,
             bar_px: -1,
             hover: None,
             progress: 0.0,
@@ -176,52 +146,6 @@ impl Viz {
         this
     }
 
-    /// Приглушить картинку под списком или вернуть как была.
-    /// Мышь над шкалой: шкала толще и светлым — докуда перемотает клик.
-    fn set_hover(&mut self, hover: Option<f32>, cx: &mut Context<Self>) {
-        // По пикселю шкалы: не перерисовывать на каждое движение мыши внутри него.
-        let hover = hover.map(|h| (h * W).round() / W);
-        if self.hover != hover {
-            self.hover = hover;
-            cx.notify();
-        }
-    }
-
-    pub fn set_dim(&mut self, dim: bool, cx: &mut Context<Self>) {
-        if self.dim != dim {
-            self.dim = dim;
-            self.hover = None;
-            cx.notify();
-        }
-    }
-
-    /// Под текстом песни остаётся только шкала трека; или вернуть эффект.
-    pub fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
-        if self.bare != bare {
-            self.bare = bare;
-            self.height = if bare { BARE } else { VIZ_HEIGHT };
-            self.bar_px = -1;
-            self.hover = None;
-            self.compose();
-            cx.notify();
-        }
-    }
-
-    /// Высота холста эффекта: над шкалой трека.
-    fn canvas(&self) -> f32 {
-        self.height - SEEK_ZONE
-    }
-
-    /// Сверху визуализатор растворяется в фоне: над ним шапка с названием трека.
-    /// Полоса под текстом песни не растворяется: она и так низкая.
-    fn fade(&self) -> f32 {
-        if self.height < VIZ_HEIGHT {
-            0.0
-        } else {
-            0.45 * VIZ_HEIGHT
-        }
-    }
-
     /// Какой эффект показан.
     pub fn effect(&self) -> EffectKind {
         self.kind
@@ -234,6 +158,48 @@ impl Viz {
         self.effect = kind.build();
         self.compose();
         cx.notify();
+    }
+
+    /// Приглушить картинку под списком или вернуть как была.
+    pub fn set_dim(&mut self, dim: bool, cx: &mut Context<Self>) {
+        if self.dim != dim {
+            self.dim = dim;
+            self.hover = None;
+            cx.notify();
+        }
+    }
+
+    /// Под текстом песни остаётся только шкала трека; или вернуть эффект.
+    pub fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
+        if self.bare != bare {
+            self.bare = bare;
+            self.bar_px = -1;
+            self.hover = None;
+            self.compose();
+            cx.notify();
+        }
+    }
+
+    /// Окно снова показали: начать кадры заново. Если отложенный кадр потерялся,
+    /// цепочка иначе ждала бы его вечно; прежняя, если жива, тихо закончится.
+    pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chain = self.chain.wrapping_add(1);
+        self.scheduled = false;
+        self.schedule(window, cx);
+    }
+
+    /// Мышь над шкалой: шкала толще и светлым — докуда перемотает клик.
+    fn set_hover(&mut self, hover: Option<f32>, cx: &mut Context<Self>) {
+        // По пикселю шкалы: не перерисовывать на каждое движение мыши внутри него.
+        let hover = hover.map(|h| (h * W).round() / W);
+        if self.hover != hover {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
+    fn height(&self) -> f32 {
+        if self.bare { BARE } else { VIZ_HEIGHT }
     }
 
     fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,14 +258,6 @@ impl Viz {
         }
     }
 
-    /// Окно снова показали: начать кадры заново. Если отложенный кадр потерялся,
-    /// цепочка иначе ждала бы его вечно; прежняя, если жива, тихо закончится.
-    pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.chain = self.chain.wrapping_add(1);
-        self.scheduled = false;
-        self.schedule(window, cx);
-    }
-
     /// Кадр монитора. Рисуем не каждый: на 240 Гц — каждый четвёртый.
     fn tick(&mut self, chain: u64, window: &mut Window, cx: &mut Context<Self>) {
         if chain != self.chain {
@@ -313,32 +271,42 @@ impl Viz {
         let due = self
             .last_frame
             .is_none_or(|t| now.saturating_duration_since(t) >= self.gap);
-        if due && self.bare {
-            // Эффекта нет: разбор звука не нужен, а рисовать есть что, только когда
-            // шкала сдвинулась на пиксель. Кадры всё равно идут: на них едет текст.
+        if due {
             self.last_frame = Some(now);
-            self.sync(cx);
-            cx.emit(Frame);
-            let bar_px = (self.progress * W).round() as i32;
-            if bar_px != self.bar_px {
-                self.bar_px = bar_px;
-                cx.notify();
+            if self.bare {
+                self.bare_frame(cx);
+            } else {
+                self.effect_frame(now, cx);
             }
-        } else if due {
-            self.last_frame = Some(now);
-            let dt = self
-                .analysis
-                .update(self.host.read(cx).ctl().samples(), now);
-            self.effect.update(&self.analysis, dt);
-            self.compose();
-            self.sync(cx);
-            cx.emit(Frame);
-            cx.notify();
         }
         if let Some(meter) = &mut self.meter {
             meter.count(due.then(|| now.elapsed()));
         }
         self.schedule(window, cx);
+    }
+
+    /// Кадр без эффекта: разбор звука не нужен, а перерисовка — только когда шкала
+    /// сдвинулась на пиксель. Кадры всё равно идут: на них едет текст песни.
+    fn bare_frame(&mut self, cx: &mut Context<Self>) {
+        self.sync(cx);
+        cx.emit(Frame);
+        let bar_px = (self.progress * W).round() as i32;
+        if bar_px != self.bar_px {
+            self.bar_px = bar_px;
+            cx.notify();
+        }
+    }
+
+    /// Кадр эффекта: разобрать звук, сдвинуть анимацию и собрать фигуры.
+    fn effect_frame(&mut self, now: Instant, cx: &mut Context<Self>) {
+        let dt = self
+            .analysis
+            .update(self.host.read(cx).ctl().samples(), now);
+        self.effect.update(&self.analysis, dt);
+        self.compose();
+        self.sync(cx);
+        cx.emit(Frame);
+        cx.notify();
     }
 
     /// Собрать фигуры кадра из того, что сейчас слышно.
@@ -347,13 +315,8 @@ impl Viz {
         if self.bare {
             return;
         }
-        self.effect.draw(
-            &self.analysis,
-            W,
-            self.canvas(),
-            self.frozen,
-            &mut self.scene,
-        );
+        self.effect
+            .draw(&self.analysis, W, H, self.frozen, &mut self.scene);
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, look: &Look, window: &mut Window) {
@@ -362,9 +325,9 @@ impl Viz {
         for (paint, shapes) in self.scene.layers() {
             match paint {
                 Paint::Fill { alpha } => {
-                    paint_dots(shapes, alpha * dim, x0, y0, self.fade(), look, window);
+                    paint_dots(shapes, alpha * dim, x0, y0, look, window);
                     paint_path(alpha * dim, look, window, || {
-                        areas(&self.scene, shapes, x0, y0, self.canvas())
+                        areas(&self.scene, shapes, x0, y0, H)
                     });
                 }
                 Paint::Stroke { alpha, width } => {
@@ -374,58 +337,172 @@ impl Viz {
                 }
             }
         }
+        self.paint_bar(x0, y0, dim, look, window);
+    }
 
-        // Шкала трека — нижний край визуализатора. Под мышью она толще.
+    /// Шкала трека — нижний край визуализатора.
+    fn paint_bar(&self, x0: f32, y0: f32, dim: f32, look: &Look, window: &mut Window) {
         let bar = if self.hover.is_some() { BAR_HOVER } else { BAR };
-        let y = y0 + self.height - bar;
-        let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(bar)));
+        let y = y0 + self.height() - bar;
+        // Часть шкалы от доли `from` до доли `to`.
+        let span = |from: f32, to: f32| {
+            Bounds::new(
+                point(px(x0 + W * from), px(y)),
+                size(px(W * (to - from)), px(bar)),
+            )
+        };
         let rail = Rgba {
             a: TRACK.a * dim,
             ..TRACK
         };
-        window.paint_quad(fill(track, rail).corner_radii(px(bar / 2.0)));
+        window.paint_quad(fill(span(0.0, 1.0), rail).corner_radii(px(bar / 2.0)));
         // Светлым — от места, где трек сейчас, до места под мышью.
         if let Some(at) = self.hover {
-            let (from, to) = if at > self.progress {
-                (self.progress, at)
-            } else {
-                (at, self.progress)
-            };
-            let span = Bounds::new(
-                point(px(x0 + W * from), px(y)),
-                size(px(W * (to - from)), px(bar)),
-            );
-            window.paint_quad(fill(span, HOVER).corner_radii(px(bar / 2.0)));
+            let hover = span(at.min(self.progress), at.max(self.progress));
+            window.paint_quad(fill(hover, HOVER).corner_radii(px(bar / 2.0)));
         }
-        // Заполненная часть — тот же градиент, что у точек. gpui умеет переход только
+        // Сыгранная часть — тот же градиент, что у точек. gpui умеет переход только
         // между двумя цветами, поэтому градиент рисуется по отрезкам между его точками.
-        let alpha = if self.frozen { 0.6 } else { 1.0 } * dim;
+        let alpha = if self.frozen { BAR_FROZEN } else { 1.0 } * dim;
         for (from, to, left, right) in look.segments(self.progress, alpha) {
-            let part = Bounds::new(
-                point(px(x0 + W * from), px(y)),
-                size(px(W * (to - from)), px(bar)),
-            );
             let color = linear_gradient(
                 90.,
                 linear_color_stop(left, 0.),
                 linear_color_stop(right, 1.),
             );
-            window.paint_quad(fill(part, color));
+            window.paint_quad(fill(span(from, to), color));
         }
     }
 }
 
-/// Прямоугольники и точки слоя заливки. Сверху они растворяются в фоне.
-/// `fade` — на какой высоте от верха точки проявляются полностью; 0 — сразу.
-fn paint_dots(
-    shapes: &[Shape],
-    alpha: f32,
-    x0: f32,
-    y0: f32,
-    fade: f32,
-    look: &Look,
+impl Render for Viz {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let seek = (self.seekable && !self.dim).then(|| (self.host.clone(), self.duration));
+        // Под списком визуализатор мышь не ловит.
+        let catches = !self.dim;
+        canvas(
+            // Картинка и полоса у шкалы трека под ней ловят мышь каждая своё.
+            move |bounds, window, _| {
+                catches.then(|| {
+                    let split = bounds.bottom() - px(SEEK_ZONE);
+                    let art = Bounds::new(
+                        bounds.origin,
+                        size(bounds.size.width, split - bounds.origin.y),
+                    );
+                    let zone = Bounds::new(
+                        point(bounds.origin.x, split),
+                        size(bounds.size.width, px(SEEK_ZONE)),
+                    );
+                    (
+                        window.insert_hitbox(art, HitboxBehavior::Normal),
+                        window.insert_hitbox(zone, HitboxBehavior::Normal),
+                    )
+                })
+            },
+            move |bounds, zones, window, cx| {
+                this.read(cx).paint(bounds, cx.global::<Look>(), window);
+                let Some((art, zone)) = zones else {
+                    return;
+                };
+                listen_art(this.clone(), art, window);
+                if let Some((host, duration)) = seek {
+                    listen_seek(this, host, duration, zone, window);
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+/// Сколько кадров монитора пришло и сколько из них нарисовано за секунду.
+struct Meter {
+    since: Instant,
+    ticks: u32,
+    frames: u32,
+    /// Сколько заняла наша часть кадров: разбор звука и сборка фигур.
+    work: Duration,
+}
+
+impl Meter {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            ticks: 0,
+            frames: 0,
+            work: Duration::ZERO,
+        }
+    }
+
+    /// Кадр монитора; `work` — сколько заняла подготовка кадра, если его рисуем.
+    fn count(&mut self, work: Option<Duration>) {
+        self.ticks += 1;
+        if let Some(work) = work {
+            self.frames += 1;
+            self.work += work;
+        }
+        if self.since.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "fps: monitor={} drawn={} step_us={}",
+                self.ticks,
+                self.frames,
+                self.work.as_micros() / u128::from(self.frames.max(1))
+            );
+            *self = Self::new();
+        }
+    }
+}
+
+/// Клик по картинке — следующий эффект. Сменит его карточка.
+fn listen_art(viz: Entity<Viz>, art: Hitbox, window: &mut Window) {
+    window.set_cursor_style(CursorStyle::PointingHand, &art);
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble
+            && event.button == MouseButton::Left
+            && art.is_hovered(window)
+        {
+            viz.update(cx, |_, cx| cx.emit(NextEffect));
+        }
+    });
+}
+
+/// Шкала трека: мышь над ней показывает, докуда перемотает клик, клик перематывает.
+fn listen_seek(
+    viz: Entity<Viz>,
+    host: Entity<Host>,
+    duration: Duration,
+    zone: Hitbox,
     window: &mut Window,
 ) {
+    window.set_cursor_style(CursorStyle::PointingHand, &zone);
+    let over = zone.clone();
+    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+        if phase != DispatchPhase::Bubble {
+            return;
+        }
+        let at = over
+            .is_hovered(window)
+            .then(|| fraction(&over, event.position.x));
+        viz.update(cx, |viz, cx| viz.set_hover(at, cx));
+    });
+    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+        if phase == DispatchPhase::Bubble
+            && event.button == MouseButton::Left
+            && zone.is_hovered(window)
+        {
+            let to = duration.mul_f32(fraction(&zone, event.position.x));
+            host.update(cx, |host, cx| host.command(Command::SeekTo(to), cx));
+        }
+    });
+}
+
+/// Где `x` на ширине `zone`: 0 — левый край, 1 — правый.
+fn fraction(zone: &Hitbox, x: Pixels) -> f32 {
+    (f32::from(x - zone.bounds.origin.x) / f32::from(zone.bounds.size.width)).clamp(0.0, 1.0)
+}
+
+/// Прямоугольники и точки слоя заливки. Сверху они растворяются в фоне (см. [`FADE`]).
+fn paint_dots(shapes: &[Shape], alpha: f32, x0: f32, y0: f32, look: &Look, window: &mut Window) {
     if !shapes.iter().any(|s| matches!(s, Shape::Rect { .. })) {
         return;
     }
@@ -437,11 +514,7 @@ fn paint_dots(
             let Shape::Rect { x, y, w, h, radius } = *shape else {
                 continue;
             };
-            let a = if fade > 0.0 {
-                alpha * ((y + h / 2.0) / fade).min(1.0)
-            } else {
-                alpha
-            };
+            let a = alpha * ((y + h / 2.0) / FADE).min(1.0);
             // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
             if a < FAINT {
                 continue;
@@ -449,9 +522,11 @@ fn paint_dots(
             let color = look.at((x + w / 2.0) / W, a);
             let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
             // Круг — прозрачный квадрат с рамкой шириной в радиус: рамка закрашивает
-            // его целиком. Залитый скруглённый квадрат gpui режет на пять (середину
-            // и четыре полосы с краями), а у такого середины нет, и он остаётся
-            // одной фигурой: точки эквалайзера втрое дешевле, 80 → 27 мкс на кадр.
+            // его целиком, пока радиус — половина короткой стороны (так у всех
+            // прямоугольников эффектов). Залитый скруглённый квадрат gpui режет на пять
+            // (середину и четыре полосы с краями), а у такого середины нет, и он
+            // остаётся одной фигурой: точки эквалайзера втрое дешевле, 80 → 27 мкс
+            // на кадр.
             window.paint_quad(
                 fill(dot, Hsla::transparent_black())
                     .corner_radii(px(radius))
@@ -466,7 +541,7 @@ fn paint_dots(
 /// дальние заливки силуэта) не стоит и строить. Верх путей, в отличие от точек,
 /// не растворяется: линия тонкая и держится низко.
 ///
-/// Путь gpui выделяет память на каждой отрисовке; на шести путях за кадр это пока
+/// Путь gpui выделяет память на каждой отрисовке; на шести путях за кадр это
 /// терпимо.
 fn paint_path(alpha: f32, look: &Look, window: &mut Window, build: impl FnOnce() -> Option<Path>) {
     if alpha < FAINT {
@@ -507,6 +582,32 @@ fn lines(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, width: f32) -> Optio
     any.then(|| path.build().ok()).flatten()
 }
 
+/// Области слоя заливки — одним путём: каждая — кривая, замкнутая вниз до нижнего
+/// края холста высотой `h`. None — областей в слое нет.
+fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, h: f32) -> Option<Path> {
+    // Области одного слоя могут перекрыться: пусть сложатся, а не вычтутся.
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
+    let mut any = false;
+    for shape in shapes {
+        let Shape::Area { points, smooth } = shape else {
+            continue;
+        };
+        let points = scene.points(points);
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+            continue;
+        };
+        trace(&mut path, points, *smooth, at);
+        path.line_to(at([last[0], h]));
+        path.line_to(at([first[0], h]));
+        path.close();
+        any = true;
+    }
+    any.then(|| path.build().ok()).flatten()
+}
+
 /// Провести путь по точкам фигуры: ломаной или гладкой кривой по ним как по опорам
 /// ([`Shape::smooth`]). Гладкая — одна квадратичная кривая на изгиб: путь gpui
 /// стоит тем больше, чем больше в нём кривых, а ломаной на ту же плавность нужно
@@ -536,107 +637,6 @@ fn trace(
     true
 }
 
-/// Области слоя заливки — одним путём: каждая — кривая, замкнутая вниз до нижнего
-/// края холста. None — областей в слое нет.
-fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, h: f32) -> Option<Path> {
-    // Области одного слоя могут перекрыться: пусть сложатся, а не вычтутся.
-    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
-        fill_rule: FillRule::NonZero,
-    }));
-    let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
-    let mut any = false;
-    for shape in shapes {
-        let Shape::Area { points, smooth } = shape else {
-            continue;
-        };
-        let points = scene.points(points);
-        let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
-            continue;
-        };
-        trace(&mut path, points, *smooth, at);
-        path.line_to(at([last[0], h]));
-        path.line_to(at([first[0], h]));
-        path.close();
-        any = true;
-    }
-    any.then(|| path.build().ok()).flatten()
-}
-
-impl Render for Viz {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity();
-        let seek = (self.seekable && !self.dim).then(|| (self.host.clone(), self.duration));
-        // Под списком визуализатор мышь не ловит.
-        let catches = !self.dim;
-        canvas(
-            // Картинка и полоса у шкалы трека под ней ловят мышь каждая своё.
-            move |bounds, window, _| {
-                catches.then(|| {
-                    let split = bounds.bottom() - px(SEEK_ZONE);
-                    let art = Bounds::new(
-                        bounds.origin,
-                        size(bounds.size.width, split - bounds.origin.y),
-                    );
-                    let zone = Bounds::new(
-                        point(bounds.origin.x, split),
-                        size(bounds.size.width, px(SEEK_ZONE)),
-                    );
-                    (
-                        window.insert_hitbox(art, HitboxBehavior::Normal),
-                        window.insert_hitbox(zone, HitboxBehavior::Normal),
-                    )
-                })
-            },
-            move |bounds, zones, window, cx| {
-                this.read(cx).paint(bounds, cx.global::<Look>(), window);
-                let viz = this.clone();
-                let Some((art, zone)) = zones else {
-                    return;
-                };
-                // Клик по картинке — следующий эффект. Сменит его карточка.
-                window.set_cursor_style(CursorStyle::PointingHand, &art);
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && art.is_hovered(window)
-                    {
-                        this.update(cx, |_, cx| cx.emit(NextEffect));
-                    }
-                });
-                let Some((host, duration)) = seek else {
-                    return;
-                };
-                window.set_cursor_style(CursorStyle::PointingHand, &zone);
-                // Мышь над шкалой: показать, докуда перемотает клик.
-                let over = zone.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase != DispatchPhase::Bubble {
-                        return;
-                    }
-                    let at = over.is_hovered(window).then(|| {
-                        (f32::from(event.position.x - over.bounds.origin.x)
-                            / f32::from(over.bounds.size.width))
-                        .clamp(0.0, 1.0)
-                    });
-                    viz.update(cx, |viz, cx| viz.set_hover(at, cx));
-                });
-                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Bubble
-                        && event.button == MouseButton::Left
-                        && zone.is_hovered(window)
-                    {
-                        let at = f32::from(event.position.x - zone.bounds.origin.x)
-                            / f32::from(zone.bounds.size.width);
-                        let to = duration.mul_f32(at.clamp(0.0, 1.0));
-                        host.update(cx, |host, cx| host.command(Command::SeekTo(to), cx));
-                    }
-                });
-            },
-        )
-        .size_full()
-    }
-}
-
 /// Сколько должно пройти с прошлого кадра, чтобы рисовать новый.
 ///
 /// Кадры приходят от монитора, с его частотой. Рисуем каждый n-й, выбирая n так,
@@ -645,7 +645,8 @@ impl Render for Viz {
 /// не превращало «каждый четвёртый» в «то третий, то пятый».
 fn frame_gap(vblank: Option<Duration>) -> Duration {
     const TARGET: f32 = 1.0 / 60.0;
-    // Частота неизвестна: порог, который подходит и 60, и 120, и 240 Гц.
+    // Частота неизвестна (или кадр короче 0,5 мс — так монитор не умеет): порог,
+    // который подходит и 60, и 120, и 240 Гц.
     let Some(v) = vblank.map(|d| d.as_secs_f32()).filter(|v| *v > 0.0005) else {
         return Duration::from_secs_f32(TARGET * 0.875);
     };
