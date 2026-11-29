@@ -9,13 +9,15 @@
 use std::io::Cursor;
 
 use image::codecs::ico::{IcoEncoder, IcoFrame};
-use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+use image::codecs::png::PngEncoder;
+use image::{ExtendedColorType, ImageEncoder};
 
 const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/assets");
 const DOCS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
+const ICO_SIZES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 
 fn main() {
-    let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 128, 256]
+    let frames: Vec<IcoFrame> = ICO_SIZES
         .into_iter()
         .map(|s| {
             IcoFrame::as_png(&minip_core::brand::icon(s), s, s, ExtendedColorType::Rgba8)
