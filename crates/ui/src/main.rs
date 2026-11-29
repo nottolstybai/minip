@@ -12,9 +12,13 @@
 
 // Без консоли в release; в отладочной сборке она нужна для сообщений об ошибках.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// ВРЕМЕННО, пока части карточки пишутся параллельно и ещё не сведены: новая часть
+// какое-то время никем не вызывается. Убрать, когда всё подключено.
+#![allow(dead_code)]
 
 mod card;
 mod host;
+mod icons;
 mod keys;
 mod look;
 mod platform;

@@ -10,6 +10,7 @@ use minip_core::controller::{Changes, Controller, Notice, Playback, Source};
 use minip_core::cover::Cover;
 
 use crate::host::{Changed, Host};
+use crate::icons;
 use crate::look::{DIM, ERROR, Look, REST};
 use crate::views::viz::{Second, Viz};
 
@@ -23,8 +24,6 @@ pub const TITLE_HEIGHT: f32 = 24.0;
 /// Булавка «окно закреплено» и место, которое она занимает в строке названия.
 const PIN_SIZE: f32 = 14.0;
 pub const PIN_ROOM: f32 = PIN_SIZE + 10.0;
-/// Булавка из прототипа.
-const PIN_ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z" fill="currentColor"/><path d="M12 14v7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>"#;
 
 pub struct Hero {
     host: Entity<Host>,
@@ -186,12 +185,10 @@ impl Render for Hero {
             .child(meta)
             // Окно закреплено: булавка в конце строки названия.
             .children(self.pinned.then(|| {
-                svg()
-                    .data(PIN_ICON)
+                icons::icon(icons::PIN, PIN_SIZE)
                     .absolute()
                     .top(px(PAD + (TITLE_HEIGHT - PIN_SIZE) / 2.0))
                     .right(px(PAD))
-                    .size(px(PIN_SIZE))
                     .text_color(accent)
             }))
     }
