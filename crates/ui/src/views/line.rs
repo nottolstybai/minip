@@ -52,6 +52,8 @@ impl Render for Line {
             .on_action(self.on::<OpenHotkeys>(Card::open_hotkeys))
             .on_action(self.on::<TogglePin>(|card, _, cx| card.toggle_pin(cx)))
             .on_action(self.on::<ToggleShuffle>(|card, _, cx| card.toggle_shuffle(cx)))
+            .on_action(self.send::<Like>(Command::ToggleLike))
+            .on_action(self.send::<Dislike>(Command::Dislike))
             .on_action(self.send::<NextTrack>(Command::Next))
             .on_action(self.send::<PrevTrack>(Command::Prev))
             .on_action(self.send::<VolumeUp>(Command::VolumeBy(VOLUME_STEP)))

@@ -54,6 +54,7 @@ impl Hero {
             | Changes::COVER
             | Changes::NOTICE
             | Changes::ACCOUNT
+            | Changes::LIKES
             | Changes::SHUFFLE;
         let changed = cx.subscribe_in(
             &host,
@@ -138,6 +139,7 @@ impl Render for Hero {
             c.account().map(|a| a.has_plus),
         );
         let accent = cx.global::<Look>().accent();
+        let liked = c.current().is_some_and(|t| c.is_liked(t));
 
         let cover = match &self.picture {
             Some(picture) => img(ImageSource::Render(picture.clone()))
@@ -199,6 +201,14 @@ impl Render for Hero {
             .gap(px(GAP))
             .child(cover)
             .child(meta)
+            // Трек в «Мне нравится»: сердце в конце строки исполнителей.
+            .children(liked.then(|| {
+                icons::icon(icons::HEART, PIN_SIZE)
+                    .absolute()
+                    .top(px(PAD + TITLE_HEIGHT + 4.0))
+                    .right(px(PAD))
+                    .text_color(accent)
+            }))
             // Окно закреплено: булавка в конце строки названия.
             .children(self.pinned.then(|| {
                 icons::icon(icons::PIN, PIN_SIZE)

@@ -14,7 +14,7 @@ use futures::channel::mpsc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use minip_core::config::{self, Settings};
-use minip_core::controller::{Changes, Command};
+use minip_core::controller::{Changes, Command, Source};
 use minip_core::hotkey::{Action as HotkeyAction, Hotkeys};
 use minip_core::model::Track;
 use minip_core::single;
@@ -61,6 +61,9 @@ enum Mode {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Own {
     Wave,
+    Liked,
+    /// Плейлист с этим номером в `ctl.own().playlists`.
+    Playlist(usize),
 }
 
 /// Изменения плеера, от которых меняется список.
@@ -71,6 +74,8 @@ fn list_changes() -> Changes {
         | Changes::WAVE
         | Changes::SHUFFLE
         | Changes::ACCOUNT
+        | Changes::LIKES
+        | Changes::OWN
 }
 
 /// Смена цветов между треками: от прежнего вида к новому.
@@ -318,6 +323,13 @@ impl Card {
         }
         let listed = mode != Mode::Player;
         self.viz.update(cx, |viz, cx| viz.set_dim(listed, cx));
+        // «Твоё» и поиск показывают плейлисты: запросить их, если ещё не пришли.
+        if matches!(mode, Mode::Own | Mode::Search) {
+            let own = self.host.read(cx).ctl().own();
+            if own.playlists.is_empty() && !own.loading {
+                self.command(Command::LoadOwn, cx);
+            }
+        }
         if listed {
             self.refresh_list(cx);
             // Список открылся заново или сменилось, что в нём: выбор — с начала.
@@ -375,16 +387,44 @@ impl Card {
     /// «Твоё»: что слушать, кроме поиска.
     fn own_rows(&self, cx: &App) -> Vec<(Own, Row)> {
         let ctl = self.host.read(cx).ctl();
-        vec![(
-            Own::Wave,
-            Row {
-                title: "Моя волна".into(),
-                sub: Some("Подбирается на ходу".into()),
-                icon: Some(icons::WAVE),
-                note: ctl.in_wave().then(|| "играет".into()),
-                ..Row::default()
-            },
-        )]
+        let source = ctl.queue().source();
+        let playing = |on: bool| on.then(|| SharedString::from("играет"));
+        let mut rows = vec![
+            (
+                Own::Wave,
+                Row {
+                    title: "Моя волна".into(),
+                    sub: Some("Подбирается на ходу".into()),
+                    icon: Some(icons::WAVE),
+                    note: playing(ctl.in_wave()),
+                    ..Row::default()
+                },
+            ),
+            (
+                Own::Liked,
+                Row {
+                    title: "Мне нравится".into(),
+                    sub: Some(tracks(ctl.liked_count()).into()),
+                    icon: Some(icons::HEART),
+                    note: playing(source == Some(&Source::Liked)),
+                    ..Row::default()
+                },
+            ),
+        ];
+        rows.extend(ctl.own().playlists.iter().enumerate().map(|(i, p)| {
+            let on = matches!(source, Some(Source::Playlist { kind, .. }) if *kind == p.kind);
+            (
+                Own::Playlist(i),
+                Row {
+                    title: p.title.clone().into(),
+                    sub: Some(tracks(p.track_count as usize).into()),
+                    icon: Some(icons::PLAYLIST),
+                    note: playing(on),
+                    ..Row::default()
+                },
+            )
+        }));
+        rows
     }
 
     /// «Своё», подходящее под запрос в строке.
@@ -427,6 +467,8 @@ impl Card {
     fn run_own(&mut self, own: Own, window: &mut Window, cx: &mut Context<Self>) {
         match own {
             Own::Wave => self.command(Command::StartWave, cx),
+            Own::Liked => self.command(Command::PlayLiked, cx),
+            Own::Playlist(i) => self.command(Command::PlayPlaylist(i), cx),
         }
         self.done(window, cx);
     }
@@ -756,6 +798,17 @@ fn track_title(t: &Track) -> String {
         Some(v) => format!("{} ({v})", t.title),
         None => t.title.clone(),
     }
+}
+
+/// «1 трек», «3 трека», «25 треков».
+fn tracks(n: usize) -> String {
+    let word = match (n % 10, n % 100) {
+        (_, 11..=14) => "треков",
+        (1, _) => "трек",
+        (2..=4, _) => "трека",
+        _ => "треков",
+    };
+    format!("{n} {word}")
 }
 
 /// Длительность «м:сс».
