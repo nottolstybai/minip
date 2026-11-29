@@ -228,11 +228,10 @@ impl Card {
         let visible = !start.hidden;
         if visible {
             // Окно создано невидимым, чтобы не мелькнуть не на своём месте.
-            if start.inactive {
-                cx.defer_in(window, |_, window, _| platform::show_inactive(window));
-            } else {
-                cx.defer_in(window, Self::reveal);
-            }
+            let activate = !start.inactive;
+            cx.defer_in(window, move |card, window, cx| {
+                card.reveal(activate, window, cx)
+            });
         }
         if start.wave {
             host.update(cx, |host, cx| host.command(Command::StartWave, cx));
@@ -632,14 +631,28 @@ impl Card {
     // ——— Окно ———
 
     /// Показать окно, созданное невидимым, или спрятанное.
-    fn reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        platform::show(window);
-        window.activate_window();
-        self.input.update(cx, |input, cx| input.focus(window, cx));
+    /// Показ — из отдельной задачи, когда текущий обработчик gpui уже вернулся
+    /// (почему — в `platform::Raw`).
+    fn reveal(&mut self, activate: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(raw) = platform::raw(window) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            raw.show(activate);
+            let _ = this.update_in(cx, |card, window, cx| {
+                if activate {
+                    window.activate_window();
+                    card.input.update(cx, |input, cx| input.focus(window, cx));
+                }
+                // Кадры могли потеряться, пока окно было спрятано: начать заново.
+                card.viz.update(cx, |viz, cx| viz.wake(window, cx));
+            });
+        })
+        .detach();
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal(window, cx);
+        self.reveal(true, window, cx);
         if !self.visible {
             self.visible = true;
             self.command(Command::SetVisible(true), cx);

@@ -12,9 +12,16 @@ pub fn style(_: &Window) {}
 
 pub fn hide(_: &Window) {}
 
-pub fn show(_: &Window) {}
+#[derive(Clone, Copy)]
+pub struct Raw;
 
-pub fn show_inactive(_: &Window) {}
+pub fn raw(_: &Window) -> Option<Raw> {
+    None
+}
+
+impl Raw {
+    pub fn show(self, _activate: bool) {}
+}
 
 pub fn position(_: &Window) -> Option<[i32; 2]> {
     None

@@ -50,6 +50,8 @@ pub struct Viz {
     second: u64,
     /// Следующий кадр уже заказан.
     scheduled: bool,
+    /// Номер цепочки кадров: обратный вызов прежней цепочки ничего не делает.
+    chain: u64,
     last_frame: Option<Instant>,
     /// Меньше этого с прошлого кадра — пропускаем кадр монитора.
     gap: Duration,
@@ -123,6 +125,7 @@ impl Viz {
             duration: Duration::ZERO,
             second: 0,
             scheduled: false,
+            chain: 0,
             last_frame: None,
             gap: frame_gap(None),
             meter: meter.then(Meter::new),
@@ -192,12 +195,24 @@ impl Viz {
     fn schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.scheduled {
             self.scheduled = true;
-            cx.on_next_frame(window, Self::tick);
+            let chain = self.chain;
+            cx.on_next_frame(window, move |this, window, cx| this.tick(chain, window, cx));
         }
     }
 
+    /// Окно снова показали: начать кадры заново. Если отложенный кадр потерялся,
+    /// цепочка иначе ждала бы его вечно; прежняя, если жива, тихо закончится.
+    pub fn wake(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.chain = self.chain.wrapping_add(1);
+        self.scheduled = false;
+        self.schedule(window, cx);
+    }
+
     /// Кадр монитора. Рисуем не каждый: на 240 Гц — каждый четвёртый.
-    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn tick(&mut self, chain: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if chain != self.chain {
+            return;
+        }
         self.scheduled = false;
         if !self.wants_frames(cx) {
             return;

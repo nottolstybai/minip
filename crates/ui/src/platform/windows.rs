@@ -55,18 +55,25 @@ pub fn hide(window: &Window) {
     }
 }
 
-pub fn show(window: &Window) {
-    if let Some(h) = hwnd(window) {
-        // SAFETY: h — живое окно этого процесса.
-        unsafe { ShowWindow(h, SW_SHOW) };
-    }
+/// Окно без ссылки на gpui: его можно показать вне обработчика gpui.
+///
+/// Показ шлёт окну WM_SHOWWINDOW сразу, и gpui прямо в нём рисует кадр. Если
+/// показать окно изнутри обработчика gpui, кадр не может достучаться до приложения
+/// (оно занято этим обработчиком) и при этом выбрасывает отложенные обратные вызовы
+/// кадра: визуализатор вставал навсегда. Поэтому показ — отдельно, через `Raw`.
+#[derive(Clone, Copy)]
+pub struct Raw(isize);
+
+pub fn raw(window: &Window) -> Option<Raw> {
+    hwnd(window).map(|h| Raw(h as isize))
 }
 
-/// Показать, не отдавая окну фокус.
-pub fn show_inactive(window: &Window) {
-    if let Some(h) = hwnd(window) {
-        // SAFETY: h — живое окно этого процесса.
-        unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
+impl Raw {
+    /// Показать; `activate: false` — не отдавая окну фокус.
+    pub fn show(self, activate: bool) {
+        let how = if activate { SW_SHOW } else { SW_SHOWNOACTIVATE };
+        // SAFETY: окно этого процесса; если его уже нет, ShowWindow просто вернёт 0.
+        unsafe { ShowWindow(self.0 as HWND, how) };
     }
 }
 
