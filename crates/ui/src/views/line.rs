@@ -7,21 +7,47 @@ use gpui_kit::*;
 use minip_core::controller::Command;
 
 use crate::card::Card;
+use crate::icons;
 use crate::keys::{self, *};
+use crate::look::{DIM, Look, REST, TEXT};
 
 /// Шаг громкости на одно нажатие.
 const VOLUME_STEP: f32 = 0.05;
 /// Шаг перемотки, секунды.
 const SEEK_STEP: i32 = 10;
 
+/// Подсказки в пустой строке: в плеере и в палитре.
+pub const PLACEHOLDER: &str = "Поиск · Ctrl+K — команды";
+pub const PLACEHOLDER_PALETTE: &str = "Команда или настройка";
+
 pub struct Line {
     card: WeakEntity<Card>,
     input: Entity<InputState>,
+    /// Открыта палитра: перед строкой метка «Палитра».
+    palette: bool,
+    _look: Subscription,
 }
 
 impl Line {
-    pub fn new(card: WeakEntity<Card>, input: Entity<InputState>) -> Self {
-        Self { card, input }
+    pub fn new(card: WeakEntity<Card>, input: Entity<InputState>, cx: &mut Context<Self>) -> Self {
+        Self {
+            card,
+            input,
+            palette: false,
+            // Метка палитры красится акцентом обложки.
+            _look: cx.observe_global::<Look>(|line, cx| {
+                if line.palette {
+                    cx.notify();
+                }
+            }),
+        }
+    }
+
+    pub fn set_palette(&mut self, palette: bool, cx: &mut Context<Self>) {
+        if self.palette != palette {
+            self.palette = palette;
+            cx.notify();
+        }
     }
 
     /// Обработчик клавиши: зовёт карточку.
@@ -41,7 +67,18 @@ impl Line {
 }
 
 impl Render for Line {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chip = self.palette.then(|| {
+            div()
+                .flex_none()
+                .px(px(9.))
+                .py(px(2.))
+                .rounded_full()
+                .bg(cx.global::<Look>().at(0.0, 0.16))
+                .text_size(px(12.))
+                .text_color(TEXT)
+                .child("Палитра")
+        });
         div()
             .key_context(keys::CARD)
             .on_action(self.on::<PlayPause>(|card, _, cx| card.space(cx)))
@@ -62,11 +99,20 @@ impl Render for Line {
             .on_action(self.send::<SeekBack>(Command::SeekBy(-SEEK_STEP)))
             .on_action(|_: &Nothing, _, _| {})
             .size_full()
-            .px(px(8.))
+            .px(px(14.))
             .flex()
             .items_center()
+            .gap(px(8.))
             .border_t_1()
-            .border_color(crate::look::REST)
-            .child(Input::new(&self.input).appearance(false))
+            .border_color(REST)
+            .children(chip)
+            .child(icons::icon(icons::SEARCH, 16.).text_color(DIM))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .text_size(px(15.))
+                    .child(Input::new(&self.input).appearance(false)),
+            )
     }
 }

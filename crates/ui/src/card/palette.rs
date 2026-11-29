@@ -39,6 +39,7 @@ impl Card {
         self.command(Command::SetQuery(String::new()), cx);
         self.set_mode(Mode::Palette, cx);
         self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.placeholder(true, window, cx);
         if at_hotkeys {
             let first = self
                 .palette_rows(cx)
@@ -55,6 +56,7 @@ impl Card {
         commands::State {
             shuffle: ctl.shuffle(),
             pinned: self.pinned,
+            liked: ctl.current().is_some_and(|t| ctl.is_liked(t)),
             account: ctl.account().map(|a| {
                 let plus = if a.has_plus {
                     "Плюс"
@@ -148,7 +150,10 @@ impl Card {
             Cmd::Shuffle => self.toggle_shuffle(cx),
             Cmd::VolumeUp => self.command(Command::VolumeBy(0.05), cx),
             Cmd::VolumeDown => self.command(Command::VolumeBy(-0.05), cx),
+            Cmd::Like => self.command(Command::ToggleLike, cx),
+            Cmd::Dislike => self.command(Command::Dislike, cx),
             Cmd::Own => self.open_own(cx),
+            Cmd::Liked => self.command(Command::PlayLiked, cx),
             Cmd::Wave => self.command(Command::StartWave, cx),
             Cmd::Pin => self.toggle_pin(cx),
             Cmd::Hide => self.hide(window, cx),

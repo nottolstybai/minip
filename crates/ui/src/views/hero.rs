@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use gpui_kit::*;
-use minip_core::controller::{Changes, Controller, Playback, Source};
+use minip_core::controller::{Changes, Command, Controller, Playback, Source};
 use minip_core::cover::Cover;
 
 use crate::host::{Changed, Host};
@@ -23,7 +23,9 @@ pub const GAP: f32 = 14.0;
 pub const TITLE_HEIGHT: f32 = 24.0;
 /// Булавка «окно закреплено» и место, которое она занимает в строке названия.
 const PIN_SIZE: f32 = 14.0;
-pub const PIN_ROOM: f32 = PIN_SIZE + 10.0;
+/// Сердце справа и место, которое оно отнимает у названия.
+const HEART: f32 = 22.0;
+pub const HEART_ROOM: f32 = HEART + GAP;
 
 pub struct Hero {
     host: Entity<Host>,
@@ -201,20 +203,30 @@ impl Render for Hero {
             .gap(px(GAP))
             .child(cover)
             .child(meta)
-            // Трек в «Мне нравится»: сердце в конце строки исполнителей.
-            .children(liked.then(|| {
-                icons::icon(icons::HEART, PIN_SIZE)
-                    .absolute()
-                    .top(px(PAD + TITLE_HEIGHT + 4.0))
-                    .right(px(PAD))
-                    .text_color(accent)
+            // Сердце справа, по центру обложки: закрашенное — трек в «Мне нравится».
+            // Клик ставит или снимает лайк.
+            .children(c.current().is_some().then(|| {
+                let host = self.host.clone();
+                let (data, color) = if liked {
+                    (icons::HEART, accent)
+                } else {
+                    (icons::HEART_OUTLINE, DIM)
+                };
+                div()
+                    .flex_none()
+                    .mt(px((COVER - HEART) / 2.0))
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        host.update(cx, |host, cx| host.command(Command::ToggleLike, cx));
+                    })
+                    .child(icons::icon(data, HEART).text_color(color))
             }))
-            // Окно закреплено: булавка в конце строки названия.
+            // Окно закреплено: булавка в углу.
             .children(self.pinned.then(|| {
                 icons::icon(icons::PIN, PIN_SIZE)
                     .absolute()
-                    .top(px(PAD + (TITLE_HEIGHT - PIN_SIZE) / 2.0))
-                    .right(px(PAD))
+                    .top(px(12.))
+                    .right(px(14.))
                     .text_color(accent)
             }))
     }

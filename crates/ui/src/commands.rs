@@ -45,8 +45,11 @@ pub enum Cmd {
     Shuffle,
     VolumeUp,
     VolumeDown,
+    Like,
+    Dislike,
     Own,
     Wave,
+    Liked,
     Pin,
     Hide,
     Quit,
@@ -58,6 +61,8 @@ pub enum Cmd {
 pub struct State {
     pub shuffle: bool,
     pub pinned: bool,
+    /// Текущий трек в «Мне нравится»: команда лайка его снимет.
+    pub liked: bool,
     /// Подпись под «Выйти из аккаунта»: «Имя · Плюс» или «Имя · без Плюса». None — аккаунт ещё не загружен.
     pub account: Option<String>,
 }
@@ -146,6 +151,24 @@ pub fn entries(state: &State) -> Vec<Entry> {
             "громкость звук",
         ),
         cmd(
+            Like,
+            Music,
+            if state.liked {
+                "Убрать лайк"
+            } else {
+                "Лайк"
+            },
+            &["Ctrl", "L"],
+            "нравится сердце",
+        ),
+        cmd(
+            Dislike,
+            Music,
+            "Дизлайк",
+            &["Ctrl", "D"],
+            "не нравится пропустить",
+        ),
+        cmd(
             Own,
             Music,
             "Показать твоё",
@@ -153,6 +176,13 @@ pub fn entries(state: &State) -> Vec<Entry> {
             "мои коллекция список волна",
         ),
         cmd(Wave, Music, "Включить «Мою волну»", &[], "волна"),
+        cmd(
+            Liked,
+            Music,
+            "Включить «Мне нравится»",
+            &[],
+            "лайки коллекция",
+        ),
         cmd(
             Pin,
             Window,
@@ -329,6 +359,7 @@ mod tests {
             shuffle: true,
             pinned: true,
             account: Some("Имя · Плюс".into()),
+            liked: true,
         };
         assert_eq!(name(&off, Cmd::Shuffle), Some("Перемешать"));
         assert_eq!(name(&on, Cmd::Shuffle), Some("Играть по порядку"));

@@ -23,8 +23,9 @@ use minip_core::tray::{Tray, TrayAction};
 use crate::host::{Changed, Host};
 use crate::icons;
 use crate::look::{self, FONT, LINE, Look, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
+use crate::views::glow::Glow;
 use crate::views::hero::{self, Hero};
-use crate::views::line::Line;
+use crate::views::line::{self, Line};
 use crate::views::list::{Item, List, Picked, Row};
 use crate::views::login::Login;
 use crate::views::title::Title;
@@ -88,6 +89,8 @@ struct Fade {
 pub struct Card {
     host: Entity<Host>,
     hero: Entity<Hero>,
+    /// Свечение фона цветами обложки.
+    glow: Entity<Glow>,
     title: Entity<Title>,
     viz: Entity<Viz>,
     toast: Entity<Toast>,
@@ -131,12 +134,13 @@ impl Card {
         }
         let pinned = start.pinned || settings.pinned();
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(line::PLACEHOLDER));
         let this = cx.weak_entity();
-        let line = cx.new(|_| Line::new(this, input.clone()));
+        let line = cx.new(|cx| Line::new(this, input.clone(), cx));
         let viz = cx.new(|cx| Viz::new(host.clone(), start.fps, window, cx));
         let hero = cx.new(|cx| Hero::new(host.clone(), &viz, pinned, window, cx));
-        let title = cx.new(|cx| Title::new(host.clone(), &viz, title_room(pinned), cx));
+        let glow = cx.new(Glow::new);
+        let title = cx.new(|cx| Title::new(host.clone(), &viz, title_room(), cx));
         let toast = cx.new(Toast::new);
         let list = cx.new(List::new);
         let login = cx.new(|cx| Login::new(host.clone(), cx));
@@ -239,6 +243,7 @@ impl Card {
         let mut card = Self {
             host,
             hero,
+            glow,
             title,
             viz,
             toast,
@@ -322,6 +327,9 @@ impl Card {
         }
         let listed = mode != Mode::Player;
         self.viz.update(cx, |viz, cx| viz.set_dim(listed, cx));
+        let palette = mode == Mode::Palette;
+        self.line
+            .update(cx, |line, cx| line.set_palette(palette, cx));
         // «Твоё» и поиск показывают плейлисты: запросить их, если ещё не пришли.
         if matches!(mode, Mode::Own | Mode::Search) {
             let own = self.host.read(cx).ctl().own();
@@ -476,7 +484,19 @@ impl Card {
     /// плеер.
     fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.placeholder(false, window, cx);
         self.set_mode(Mode::Player, cx);
+    }
+
+    /// Подсказка в пустой строке: в палитре строка ищет по командам.
+    fn placeholder(&self, palette: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let text = if palette {
+            line::PLACEHOLDER_PALETTE
+        } else {
+            line::PLACEHOLDER
+        };
+        self.input
+            .update(cx, |input, cx| input.set_placeholder(text, window, cx));
     }
 
     // ——— Цвета ———
@@ -622,10 +642,12 @@ impl Card {
         self.settings.pinned = Some(pinned);
         self.save(|s| s.pinned = Some(pinned));
         self.hero.update(cx, |hero, cx| hero.set_pinned(pinned, cx));
-        // Булавка занимает конец строки названия: названию остаётся меньше места.
-        self.title
-            .update(cx, |title, cx| title.set_room(title_room(pinned), cx));
-        cx.notify();
+        let text = if pinned {
+            "Закреплено поверх окон"
+        } else {
+            "Откреплено"
+        };
+        self.toast.update(cx, |toast, cx| toast.say(text, cx));
     }
 
     // ——— Окно ———
@@ -669,6 +691,7 @@ impl Card {
         self.command(Command::SetVisible(false), cx);
         // В следующий раз карточка откроется плеером, с пустой строкой.
         self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.placeholder(false, window, cx);
         self.set_mode(Mode::Player, cx);
     }
 
@@ -749,11 +772,9 @@ impl Card {
     }
 }
 
-/// Сколько места в строке шапки достаётся названию: от обложки до края карточки,
-/// а у закреплённого окна — до булавки.
-fn title_room(pinned: bool) -> f32 {
-    let room = look::WIDTH - 2.0 * hero::PAD - hero::COVER - hero::GAP;
-    if pinned { room - hero::PIN_ROOM } else { room }
+/// Сколько места в строке шапки достаётся названию: от обложки до сердца.
+fn title_room() -> f32 {
+    look::WIDTH - 2.0 * hero::PAD - hero::COVER - hero::GAP - hero::HEART_ROOM
 }
 
 /// Подходит ли название под запрос: без учёта регистра и пробелов по краям.
@@ -862,7 +883,7 @@ impl Render for Card {
             .absolute()
             .left(px(hero::PAD + hero::COVER + hero::GAP))
             .top(px(hero::PAD))
-            .w(px(title_room(self.pinned)))
+            .w(px(title_room()))
             .h(px(hero::TITLE_HEIGHT));
         // Подсказка — поверх нижних рядов визуализатора, над шкалой трека.
         let toast = StyleRefinement::default()
@@ -894,7 +915,13 @@ impl Render for Card {
             .relative()
             .bg(cx.global::<Look>().bg)
             .text_color(TEXT)
-            .font_family(FONT);
+            .font_family(FONT)
+            // Свечение — самый нижний слой, под всем остальным.
+            .child(
+                self.glow
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().inset_0()),
+            );
         // Над строкой ввода — вся карточка.
         let above = || {
             StyleRefinement::default()

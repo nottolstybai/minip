@@ -2,6 +2,7 @@
 //! кэшированными, и перерисовывается только та часть, у которой что-то изменилось.
 
 pub mod chip;
+pub mod glow;
 pub mod hero;
 pub mod line;
 pub mod list;
