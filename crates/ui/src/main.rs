@@ -16,6 +16,7 @@
 // какое-то время никем не вызывается. Убрать, когда всё подключено.
 #![allow(dead_code)]
 
+mod bindings;
 mod card;
 mod commands;
 mod host;

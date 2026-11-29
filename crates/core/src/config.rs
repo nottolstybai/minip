@@ -138,6 +138,9 @@ pub struct Settings {
     pub shuffle: Option<bool>,
     /// Окно закреплено: не прячется, когда уходишь в другое.
     pub pinned: Option<bool>,
+    /// Свои сочетания клавиш карточки: id команды → сочетание («ctrl l», «alt shift right»).
+    /// Пустая строка — сочетание убрано. Команды, которых здесь нет, — со своими по умолчанию.
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 impl Settings {

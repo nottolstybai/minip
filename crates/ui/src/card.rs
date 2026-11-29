@@ -20,6 +20,7 @@ use minip_core::model::Track;
 use minip_core::single;
 use minip_core::tray::{Tray, TrayAction};
 
+use crate::bindings::Bindings;
 use crate::host::{Changed, Host};
 use crate::icons;
 use crate::look::{self, FONT, LINE, Look, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
@@ -102,6 +103,8 @@ pub struct Card {
     mode: Mode,
     /// Идёт запись глобального сочетания в палитре.
     recording: Option<palette::Recording>,
+    /// Сочетания команд карточки: по умолчанию и свои из настроек.
+    bindings: Bindings,
     /// Что не так с каждым глобальным сочетанием (занято другой программой…).
     hotkey_errors: [Option<String>; HotkeyAction::COUNT],
     /// Последний поиск шёл (`searching`): чтобы заметить, когда он закончится.
@@ -146,6 +149,19 @@ impl Card {
         let login = cx.new(|cx| Login::new(host.clone(), cx));
 
         let subscriptions = vec![
+            // Сочетания команд (свои у каждого): нажатие сверяется с таблицей раньше,
+            // чем его получит строка ввода.
+            {
+                let this = cx.weak_entity();
+                cx.intercept_keystrokes(move |event, window, cx| {
+                    let handled = this
+                        .update(cx, |card, cx| card.shortcut(&event.keystroke, window, cx))
+                        .unwrap_or(false);
+                    if handled {
+                        cx.stop_propagation();
+                    }
+                })
+            },
             cx.subscribe_in(
                 &input,
                 window,
@@ -253,6 +269,7 @@ impl Card {
             input,
             mode: Mode::Player,
             recording: None,
+            bindings: Bindings::load(&settings.keys),
             hotkey_errors,
             was_searching: false,
             searched: None,
@@ -549,15 +566,6 @@ impl Card {
     }
 
     // ——— Клавиши ———
-
-    /// Пробел: пауза или игра, пока строка пуста; иначе это просто пробел в запросе.
-    pub fn space(&mut self, cx: &mut Context<Self>) {
-        if self.input.read(cx).text().len() == 0 {
-            self.command(Command::Toggle, cx);
-        } else {
-            cx.propagate();
-        }
-    }
 
     /// Enter: на экране входа — открыть сайт; в списке — выбранная строка.
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
