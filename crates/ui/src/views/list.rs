@@ -47,7 +47,7 @@ pub struct Row {
     pub icon: Option<&'static [u8]>,
     /// Название цветом акцента обложки: «этот трек сейчас играет».
     pub accent: bool,
-    /// Справа цветом акцента: «играет», «сейчас».
+    /// Справа цветом акцента: «играет».
     pub note: Option<SharedString>,
     /// Справа клавиши-чипы (`crate::views::chip::keys`).
     pub keys: Vec<SharedString>,
