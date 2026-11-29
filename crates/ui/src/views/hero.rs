@@ -1,7 +1,6 @@
 //! Шапка карточки: обложка, название, исполнители, источник и время, значок
 //! «Закреплено».
 
-use std::fmt::Write as _;
 use std::sync::Arc;
 
 use gpui_kit::*;
@@ -12,6 +11,7 @@ use crate::host::{Changed, Host};
 use crate::icons;
 use crate::look::{DIM, ERROR, Look, REST};
 use crate::notices::{self, Tone};
+use crate::views::chip;
 use crate::views::viz::{Second, Viz};
 
 /// Отступ шапки от краёв карточки.
@@ -147,8 +147,21 @@ impl Render for Hero {
         );
         let accent = cx.global::<Look>().accent();
         let liked = c.current().is_some_and(|t| c.is_liked(t));
+        // Ничего не играет: волна наготове — вместо обложки её значок, под названием
+        // клавиша, которая её включит.
+        let idle = c.current().is_none() && !c.wave_starting();
 
         let cover = match &self.picture {
+            _ if idle => div()
+                .size(px(COVER))
+                .flex_none()
+                .rounded(px(6.))
+                .bg(Rgba { a: 0.22, ..accent })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icons::icon(icons::WAVE, COVER / 2.0).text_color(accent))
+                .into_any_element(),
             Some(picture) => img(ImageSource::Render(picture.clone()))
                 .size(px(COVER))
                 .flex_none()
@@ -171,19 +184,47 @@ impl Render for Hero {
             // потому что длинное название движется, а шапку ради этого каждый кадр
             // пересобирать незачем.
             .child(div().h(px(TITLE_HEIGHT)))
-            .child(
+            .child(if idle {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(DIM)
+                    .child(chip::key("Space"))
+                    .child("играть")
+            } else {
                 div()
                     .text_size(px(13.))
                     .text_color(DIM)
                     .truncate()
-                    .child(artist),
-            )
+                    .child(artist)
+            })
             .children(sub.map(|sub| {
+                let dot = if sub.source.is_some() || sub.shuffled {
+                    "· "
+                } else {
+                    ""
+                };
+                // Длинное название источника сокращается, время — никогда.
                 div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .min_w(px(0.))
                     .text_size(px(12.))
                     .text_color(DIM)
-                    .truncate()
-                    .child(sub)
+                    .children(sub.source.map(|s| div().min_w(px(0.)).truncate().child(s)))
+                    .children(
+                        sub.shuffled
+                            .then(|| icons::icon(icons::SHUFFLE, 12.).text_color(DIM)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(format!("{dot}{}", sub.time)),
+                    )
             }))
             .children(note.map(|note| {
                 div()
@@ -265,34 +306,33 @@ pub fn headline(c: &Controller) -> (SharedString, SharedString) {
             (title.into(), t.artists_line().into())
         }
         None if c.wave_starting() => ("Моя волна".into(), "Запускаю…".into()),
-        None => ("Тишина".into(), "Пробел — «Моя волна»".into()),
+        // Ничего не играет: волна наготове, подпись — клавиша Space (её рисует шапка).
+        None => ("Моя волна".into(), "".into()),
     }
 }
 
-/// Откуда играет и где трек сейчас: «Моя волна · 0:42 / 3:29». Пауза видна и так:
-/// визуализатор застывает и тускнеет.
-fn sub_line(c: &Controller) -> Option<SharedString> {
-    c.current()?;
-    let mut s = String::new();
-    match c.queue().source() {
-        Some(Source::Wave) => s.push_str("Моя волна · "),
-        Some(Source::Search { query }) => {
-            let _ = write!(s, "Поиск «{query}» · ");
-        }
-        Some(Source::Liked) => s.push_str("Мне нравится · "),
-        Some(Source::Playlist { title, .. }) => {
-            let _ = write!(s, "{title} · ");
-        }
-        None => {}
-    }
-    if c.shuffle() && c.can_shuffle() {
-        s.push_str("вперемешку · ");
-    }
-    s.push_str(&time_line(c)?);
-    if c.playback() == Playback::Idle {
-        s.push_str(" · конец очереди");
-    }
-    Some(s.into())
+/// Строка под исполнителем: откуда играет, перемешано ли и где трек сейчас.
+struct Sub {
+    source: Option<String>,
+    /// Перемешано: значок вместо слова.
+    shuffled: bool,
+    time: String,
+}
+
+/// «Моя волна · 0:42 / 3:29». Пауза видна и так: визуализатор застывает и тускнеет.
+fn sub_line(c: &Controller) -> Option<Sub> {
+    let time = time_line(c)?;
+    let source = c.queue().source().map(|s| match s {
+        Source::Wave => "Моя волна".to_string(),
+        Source::Search { query } => format!("Поиск «{query}»"),
+        Source::Liked => "Мне нравится".to_string(),
+        Source::Playlist { title, .. } => title.clone(),
+    });
+    Some(Sub {
+        source,
+        shuffled: c.shuffle() && c.can_shuffle(),
+        time,
+    })
 }
 
 /// Где трек сейчас: «0:42 / 3:29», пока грузится — «Загрузка…». None — трека нет.

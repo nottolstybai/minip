@@ -463,7 +463,7 @@ impl Render for Lyrics {
         let head = self.head(cx);
         let c = self.host.read(cx).ctl();
         let body = if c.current().is_none() {
-            Self::note("Ничего не играет · Пробел — «Моя волна»")
+            Self::note("Ничего не играет")
         } else {
             match c.lyrics() {
                 Some(LyricsState::Ready(text)) => {

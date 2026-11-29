@@ -11,7 +11,7 @@ use crate::keys::{self, *};
 use crate::look::{DIM, Look, REST, TEXT};
 
 /// Подсказки в пустой строке: в плеере и в палитре.
-pub const PLACEHOLDER: &str = "Поиск · Ctrl+K — команды";
+pub const PLACEHOLDER: &str = "Поиск";
 pub const PLACEHOLDER_PALETTE: &str = "Команда или настройка";
 
 pub struct Line {

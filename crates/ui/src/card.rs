@@ -678,6 +678,8 @@ impl Card {
         let ctl = self.host.read(cx).ctl();
         let track = ctl.current().map(|t| t.id.clone());
         let (view, say) = match ctl.lyrics() {
+            // Ничего не играет: на экране волна наготове, текст — с первой песней.
+            _ if track.is_none() => (false, None),
             Some(LyricsState::Ready(_)) => (true, None),
             Some(LyricsState::Missing) => (false, Some("У этого трека нет текста")),
             Some(LyricsState::Failed) => (false, Some("Текст песни не загрузился")),
