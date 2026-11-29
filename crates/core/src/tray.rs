@@ -7,6 +7,10 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 
 use crate::{Error, Result};
 
+/// Сторона значка в пикселях. В строке меню macOS он 18 точек — 36 пикселей на Retina.
+const ICON: u32 = if cfg!(target_os = "macos") { 36 } else { 32 };
+
+/// Что сделали с иконкой.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     /// Клик по иконке: показать или спрятать окно.
@@ -25,8 +29,6 @@ static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
 /// Пункты текущего меню.
 static ITEMS: Mutex<Vec<(MenuId, TrayAction)>> = Mutex::new(Vec::new());
 static INSTALL: Once = Once::new();
-/// Сторона значка в пикселях. В строке меню macOS он 18 точек — 36 пикселей на Retina.
-const ICON: u32 = if cfg!(target_os = "macos") { 36 } else { 32 };
 
 fn send(a: TrayAction) {
     if let Some(f) = &*HANDLER.lock().unwrap_or_else(PoisonError::into_inner) {
@@ -78,14 +80,13 @@ impl Tray {
         let quit = MenuItem::new("Выход", true, None);
         let menu = Menu::new();
         menu.append_items(&[&show, &settings, &PredefinedMenuItem::separator(), &quit])
-            .map_err(|e| Error::other(format!("трей: {e}")))?;
+            .map_err(fail)?;
         *ITEMS.lock().unwrap_or_else(PoisonError::into_inner) = vec![
             (show.id().clone(), TrayAction::Show),
             (settings.id().clone(), TrayAction::Settings),
             (quit.id().clone(), TrayAction::Quit),
         ];
-        let icon = Icon::from_rgba(crate::brand::icon(ICON), ICON, ICON)
-            .map_err(|e| Error::other(format!("трей: {e}")))?;
+        let icon = Icon::from_rgba(crate::brand::icon(ICON), ICON, ICON).map_err(fail)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             // Левый клик показывает окно, меню — по правому.
@@ -93,7 +94,7 @@ impl Tray {
             .with_tooltip(crate::APP_NAME)
             .with_icon(icon)
             .build()
-            .map_err(|e| Error::other(format!("трей: {e}")))?;
+            .map_err(fail)?;
         Ok(Self { _icon: tray })
     }
 
@@ -102,4 +103,8 @@ impl Tray {
     pub fn on_action(&self, f: impl Fn(TrayAction) + Send + 'static) {
         *HANDLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
+}
+
+fn fail(e: impl std::fmt::Display) -> Error {
+    Error::other(format!("трей: {e}"))
 }

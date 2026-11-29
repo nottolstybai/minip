@@ -39,14 +39,15 @@ windows = { version = "0.62", features = [
     "Storage_Streams",
     "Win32_Foundation",
     "Win32_System_WinRT",
-    # single.rs: именованный канал «одна копия».
+    # single.rs: именованный канал «одна копия»; FileSystem — ещё и флаги временного
+    # файла загрузки (audio/download.rs).
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Pipes",
 ] }
 
-# macOS: медиапанель, повторный запуск .app, значок.
+# macOS: медиапанель с обложкой трека (media.rs), повторный запуск .app (single.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"

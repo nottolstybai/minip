@@ -35,6 +35,7 @@ impl Action {
         Action::VolumeUp,
         Action::VolumeDown,
     ];
+
     pub fn label(self) -> &'static str {
         match self {
             Action::ToggleWindow => "Показать / скрыть",
@@ -54,14 +55,16 @@ impl Action {
     }
 }
 
-/// Что делать по нажатию и какое сочетание у какого действия. Общее на процесс:
-/// обработчик в global-hotkey ставится один раз за жизнь процесса (OnceCell), а нажатие,
-/// пришедшее раньше него, навсегда закрепляет «обработчика нет».
+// Обработчик и сочетания — общие на процесс: global-hotkey ставит свой обработчик
+// один раз за жизнь процесса (OnceCell), а нажатие, пришедшее раньше него, навсегда
+// закрепляет «обработчика нет».
 type Handler = Box<dyn Fn(Action) + Send>;
 static HANDLER: Mutex<Option<Handler>> = Mutex::new(None);
+/// id зарегистрированного сочетания каждого действия, по [`Action::index`].
 static IDS: Mutex<[Option<u32>; Action::COUNT]> = Mutex::new([None; Action::COUNT]);
 static INSTALL: Once = Once::new();
 
+/// Поставить обработчик global-hotkey, один раз и до первого сочетания.
 fn install() {
     INSTALL.call_once(|| {
         GlobalHotKeyEvent::set_event_handler(Some(|e: GlobalHotKeyEvent| {
@@ -81,6 +84,7 @@ fn install() {
     });
 }
 
+/// Глобальные сочетания, по одному на действие.
 pub struct Hotkeys {
     manager: GlobalHotKeyManager,
     keys: [Option<HotKey>; Action::COUNT],

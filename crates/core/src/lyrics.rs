@@ -26,33 +26,15 @@ impl Lyrics {
     pub fn from_lrc(text: &str) -> Option<Self> {
         let mut lines = Vec::new();
         for raw in text.lines() {
-            let mut rest = raw.trim_start();
-            let mut times = Vec::new();
-            while let Some(tag) = rest.strip_prefix('[') {
-                let Some((inside, after)) = tag.split_once(']') else {
-                    break;
-                };
-                match timestamp(inside) {
-                    Some(at) => times.push(at),
-                    // Служебный тег — вся строка не текст.
-                    None if times.is_empty() => break,
-                    None => {}
-                }
-                rest = after;
-            }
-            let words = rest.trim();
+            let (times, words) = lrc_line(raw);
             lines.extend(times.into_iter().map(|at| Line {
                 at: Some(at),
                 text: words.to_string(),
             }));
         }
-        // Повторы из одной строки LRC разбросаны по треку: по времени.
+        // Повторы одной строки LRC разбросаны по треку: по порядку времени.
         lines.sort_by_key(|l| l.at);
-        // Пустые строки в конце — хвост проигрыша, показывать нечего.
-        while lines.last().is_some_and(|l| l.text.is_empty()) {
-            lines.pop();
-        }
-        (!lines.is_empty()).then_some(Self { lines })
+        Self::without_trailing_gaps(lines)
     }
 
     /// Из простого текста: строка на строку. Подряд идущие пустые строки — одна пауза,
@@ -61,8 +43,7 @@ impl Lyrics {
         let mut lines: Vec<Line> = Vec::new();
         for raw in text.lines() {
             let words = raw.trim();
-            let gap = words.is_empty();
-            if gap && lines.last().is_none_or(|l| l.text.is_empty()) {
+            if words.is_empty() && lines.last().is_none_or(|l| l.text.is_empty()) {
                 continue;
             }
             lines.push(Line {
@@ -70,10 +51,7 @@ impl Lyrics {
                 text: words.to_string(),
             });
         }
-        while lines.last().is_some_and(|l| l.text.is_empty()) {
-            lines.pop();
-        }
-        (!lines.is_empty()).then_some(Self { lines })
+        Self::without_trailing_gaps(lines)
     }
 
     /// С отметками времени: можно подсветить звучащую строку.
@@ -92,6 +70,35 @@ impl Lyrics {
             .partition_point(|l| l.at.is_some_and(|at| at <= position));
         after.checked_sub(1)
     }
+
+    /// Пустые строки в конце — хвост проигрыша, показывать нечего. None — не осталось
+    /// ни одной строки.
+    fn without_trailing_gaps(mut lines: Vec<Line>) -> Option<Self> {
+        while lines.last().is_some_and(|l| l.text.is_empty()) {
+            lines.pop();
+        }
+        (!lines.is_empty()).then_some(Self { lines })
+    }
+}
+
+/// Строка LRC: её отметки времени и текст после них. Строка со служебным тегом
+/// в начале — без отметок.
+fn lrc_line(raw: &str) -> (Vec<Duration>, &str) {
+    let mut rest = raw.trim_start();
+    let mut times = Vec::new();
+    while let Some(tag) = rest.strip_prefix('[') {
+        let Some((inside, after)) = tag.split_once(']') else {
+            break;
+        };
+        match timestamp(inside) {
+            Some(at) => times.push(at),
+            // Служебный тег — вся строка не текст.
+            None if times.is_empty() => break,
+            None => {}
+        }
+        rest = after;
+    }
+    (times, rest.trim())
 }
 
 /// `мм:сс`, `мм:сс.сс` или `мм:сс.ссс` — в длительность. Иначе None.
