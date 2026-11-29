@@ -1,11 +1,12 @@
-# minip-ui — карточка на gpui
+# minip — карточка на gpui
 
 Новый интерфейс minip: карточка 440×300 из [брифа](../../docs/brief.md) на gpui-kit
 поверх контроллера ядра (`minip_core::controller`, см. [модель плеера](../../docs/player-model.md)).
-Пока он не догнал плеер на iced (`crates/app`), программа называется `minip-ui`.
+Прежний плеер на iced, с которым сравниваются замеры ниже, удалён; его код — в истории
+git.
 
 ```powershell
-cargo run -p minip-ui
+cargo run -p minip
 ```
 
 Ключи запуска нужны только для замеров: `--pinned` — закрепить, `--hidden` — не
@@ -61,8 +62,8 @@ cargo run -p minip-ui
 с ним и запуск:
 
 ```powershell
-cargo build --profile fast -p minip-ui --features profiler
-target\fast\minip-ui.exe --pinned --wave --fps --profile 2> frames.txt
+cargo build --profile fast -p minip --features profiler
+target\fast\minip.exe --pinned --wave --fps --profile 2> frames.txt
 ```
 
 Раз в две секунды в stderr пишется строка: сколько кадров нарисовано и сколько
@@ -80,7 +81,7 @@ target\fast\minip-ui.exe --pinned --wave --fps --profile 2> frames.txt
 Про память. В таблицах этапов 1 и 2 «зарезервировано» — это память, которую процесс
 вправе занять (commit), а не занятая: у программы на видеокарте в неё входят десятки
 мегабайт видеодрайвера, которые в памяти почти не лежат. Этот же показатель мерила
-[проба](../../spikes/gpui-card/README.md), и до разбора памяти он ошибочно считался
+проба (`spikes/gpui-card`, есть в истории git), и до разбора памяти он ошибочно считался
 ценой плеера. Сколько памяти занято на самом деле — в разделе «Разбор памяти» ниже.
 «С общими библиотеками» — физическая память процесса вместе со страницами системных
 библиотек, которые делятся с другими программами.
@@ -121,7 +122,7 @@ Windows 11, монитор 240 Гц, 2026-11-29.
 | Спрятано, тишина | 0,2 % | 72 МБ | 61 МБ | 11 МБ |
 
 Для сравнения, 60 кадров: проба — 6,9 %, первый вариант этого эквалайзера — 6,4–7 %,
-нынешний плеер на iced и tiny-skia — 3,9 %.
+прежний плеер на iced и tiny-skia — 3,9 %.
 
 Куда уходит кадр (профилировщик кадров, сборка `fast`, микросекунды на кадр):
 
@@ -152,7 +153,7 @@ VMMap (Sysinternals), системный счётчик «рабочий наб�
 
 Сколько физической памяти занято только плеером:
 
-| Состояние | minip-ui (gpui) | minip (iced, tiny-skia) |
+| Состояние | minip на gpui | прежний, на iced и tiny-skia |
 |---|---|---|
 | Видно, тишина | 20 МБ | 5 МБ |
 | Видно, играет | 24,5 МБ | 9 МБ |
@@ -205,8 +206,8 @@ vmmap64.exe -p <pid> map.csv
 
 # Кто и сколько выделил в куче. Нужны отладочные символы, поэтому сборка отдельная.
 $env:CARGO_PROFILE_FAST_DEBUG = 'line-tables-only'; $env:CARGO_PROFILE_FAST_STRIP = 'none'
-cargo build --profile fast -p minip-ui --features heap-profile --target-dir target\heap
-target\heap\fast\minip-ui.exe --pinned --wave --quit-after 30   # пишет dhat-heap.json
+cargo build --profile fast -p minip --features heap-profile --target-dir target\heap
+target\heap\fast\minip.exe --pinned --wave --quit-after 30   # пишет dhat-heap.json
 ```
 
 `dhat-heap.json` открывается в просмотрщике DHAT

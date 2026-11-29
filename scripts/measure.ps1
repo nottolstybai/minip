@@ -1,9 +1,9 @@
 ﻿# Замер карточки: процессор (% одного ядра), память процесса (три показателя, см. ниже)
 # и видеопамять.
-#   powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -Exe target\release\minip-ui.exe -Arguments '--pinned --wave' -Label 'играет'
+#   powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -Exe target\release\minip.exe -Arguments '--pinned --wave' -Label 'играет'
 # Программа запустится, поработает и закроется сама после замера. Мерить только
 # release-сборку: отладочная компилирует шейдеры на ходу и включает слой отладки D3D.
-# Ключи minip-ui для замеров — в начале crates/ui/src/main.rs.
+# Ключи minip для замеров — в начале crates/ui/src/main.rs.
 param(
     [Parameter(Mandatory)][string]$Exe,
     [string]$Arguments = '',

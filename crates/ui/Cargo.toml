@@ -1,18 +1,15 @@
 [package]
-name = "minip-ui"
-description = "Карточка minip на gpui: новый интерфейс поверх контроллера ядра"
+name = "minip"
+description = "Мини-плеер Яндекс Музыки: карточка на gpui поверх контроллера ядра"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# Пока этот интерфейс не догнал плеер на iced (crates/app), программа называется
-# minip-ui, а имя minip и сборка в CI остаются за старым.
-
 [features]
 # Профилировщик кадров, встроенный в gpui. С ним ключ `--profile` раз в две секунды
 # пишет в stderr, сколько длилась каждая фаза кадра:
-#   cargo run --profile fast -p minip-ui --features profiler -- --pinned --wave --profile
+#   cargo run --profile fast -p minip --features profiler -- --pinned --wave --profile
 profiler = ["gpui-kit/profiler"]
 # Профилировщик кучи dhat: кто и сколько памяти выделил. Программа с ним медленнее,
 # для замеров скорости не годится. Запуск — в README, раздел «Профилирование».

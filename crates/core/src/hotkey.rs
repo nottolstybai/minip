@@ -35,14 +35,6 @@ impl Action {
         Action::VolumeUp,
         Action::VolumeDown,
     ];
-    /// Что умеет прежний плеер на iced: лайков и громкости у него нет.
-    pub const BASIC: [Action; 4] = [
-        Action::ToggleWindow,
-        Action::PlayPause,
-        Action::Next,
-        Action::Previous,
-    ];
-
     pub fn label(self) -> &'static str {
         match self {
             Action::ToggleWindow => "Показать / скрыть",

@@ -30,14 +30,6 @@ impl Track {
         self.artists.join(", ")
     }
 
-    /// Не больше `n` исполнителей, остальные — числом: «A, B и ещё 2».
-    pub fn artists_short(&self, n: usize) -> String {
-        match self.artists.len() {
-            len if len <= n => self.artists_line(),
-            len => format!("{} и ещё {}", self.artists[..n].join(", "), len - n),
-        }
-    }
-
     /// Адрес обложки размером `size`×`size` пикселей.
     pub fn cover_url(&self, size: u32) -> Option<String> {
         let uri = self.cover_uri.as_deref()?;

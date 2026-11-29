@@ -5,8 +5,6 @@
 use minip_core::hotkey::Action;
 use minip_core::visual::EffectKind;
 
-use crate::views::viz::EFFECTS;
-
 /// Группа палитры. Порядок вариантов — порядок групп на экране.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
@@ -233,7 +231,7 @@ pub fn entries(state: &State) -> Vec<Entry> {
         ),
     ];
     // По строке на каждый эффект: сочетания у них нет, его можно назначить.
-    out.extend(EFFECTS.map(|kind| Entry {
+    out.extend(EffectKind::ALL.map(|kind| Entry {
         now: kind == state.effect,
         ..cmd(
             Effect(kind),

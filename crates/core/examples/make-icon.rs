@@ -1,7 +1,7 @@
 //! Записать иконки приложения из `brand::icon`:
-//! - crates/app/assets/icon.ico — все размеры, которые Windows берёт для Проводника,
+//! - crates/ui/assets/icon.ico — все размеры, которые Windows берёт для Проводника,
 //!   ярлыков, «Пуска» и панели задач;
-//! - crates/app/assets/icon.icns — для minip.app на macOS (scripts/macos-app.sh).
+//! - crates/ui/assets/icon.icns — для minip.app на macOS (scripts/macos-app.sh).
 //!
 //! cargo run -p minip-core --example make-icon   (на Linux/macOS)
 //! cargo wrun -p minip-core --example make-icon  (из WSL)

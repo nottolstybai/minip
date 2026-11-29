@@ -38,39 +38,6 @@ const HOVER: Rgba = Rgba {
 /// Во сколько раз гаснет картинка под списком.
 const DIM: f32 = 0.18;
 
-/// Эффекты карточки по порядку: так их перебирают Tab и клик по визуализатору.
-/// Остальные виды [`EffectKind`] (полоски, зеркало, искры) — для плеера на iced.
-pub const EFFECTS: [EffectKind; 3] = [
-    EffectKind::Equalizer,
-    EffectKind::Silhouette,
-    EffectKind::Scope,
-];
-
-/// Эффект из настроек, если он есть в карточке; иначе эквалайзер. Пока эффект
-/// не выбирали, в настройках по умолчанию полоски старого плеера.
-pub fn card_effect(kind: EffectKind) -> EffectKind {
-    if EFFECTS.contains(&kind) {
-        kind
-    } else {
-        EffectKind::Equalizer
-    }
-}
-
-/// Следующий эффект карточки по кругу.
-pub fn next_effect(kind: EffectKind) -> EffectKind {
-    step(kind, 1)
-}
-
-/// Предыдущий эффект карточки по кругу.
-pub fn prev_effect(kind: EffectKind) -> EffectKind {
-    step(kind, EFFECTS.len() - 1)
-}
-
-fn step(kind: EffectKind, by: usize) -> EffectKind {
-    let i = EFFECTS.iter().position(|&k| k == kind).unwrap_or(0);
-    EFFECTS[(i + by) % EFFECTS.len()]
-}
-
 /// Подсказка о смене эффекта: «Визуализатор: силуэт». Подсказка берёт строку,
 /// которая живёт всю работу программы, поэтому строки готовые.
 pub fn announce(kind: EffectKind) -> &'static str {
@@ -78,9 +45,6 @@ pub fn announce(kind: EffectKind) -> &'static str {
         EffectKind::Equalizer => "Визуализатор: эквалайзер",
         EffectKind::Silhouette => "Визуализатор: силуэт",
         EffectKind::Scope => "Визуализатор: осциллограф",
-        EffectKind::Bars => "Визуализатор: полоски",
-        EffectKind::Mirror => "Визуализатор: зеркало",
-        EffectKind::Particles => "Визуализатор: искры",
     }
 }
 
@@ -601,29 +565,7 @@ mod tests {
 
     use minip_core::visual::EffectKind;
 
-    use super::{EFFECTS, announce, card_effect, frame_gap, next_effect, prev_effect};
-
-    #[test]
-    fn effects_go_round_and_back() {
-        use EffectKind::*;
-        assert_eq!(EFFECTS, [Equalizer, Silhouette, Scope]);
-        assert_eq!(next_effect(Equalizer), Silhouette);
-        assert_eq!(next_effect(Scope), Equalizer);
-        assert_eq!(prev_effect(Equalizer), Scope);
-        assert_eq!(prev_effect(Silhouette), Equalizer);
-        for kind in EFFECTS {
-            assert_eq!(prev_effect(next_effect(kind)), kind);
-        }
-    }
-
-    #[test]
-    fn the_card_starts_with_its_own_effect() {
-        assert_eq!(card_effect(EffectKind::Silhouette), EffectKind::Silhouette);
-        assert_eq!(card_effect(EffectKind::Scope), EffectKind::Scope);
-        // В настройках по умолчанию — полоски старого плеера.
-        assert_eq!(card_effect(EffectKind::default()), EffectKind::Equalizer);
-        assert_eq!(card_effect(EffectKind::Particles), EffectKind::Equalizer);
-    }
+    use super::{announce, frame_gap};
 
     #[test]
     fn the_toast_names_the_effect() {

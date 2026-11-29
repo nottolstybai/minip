@@ -1,17 +1,13 @@
 //! Визуализатор: разбор звука и эффекты, которые его рисуют.
 //!
 //! Раз в кадр [`Analysis`] берёт последние семплы из [`crate::audio::SampleRing`]:
-//! спектр по полоскам, осциллограмму, удары баса и уровень. Текущий [`Effect`]
+//! спектр по полоскам, осциллограмму и уровень. Текущий [`Effect`]
 //! сдвигает по ним свою анимацию и складывает фигуры в [`Scene`], а интерфейс
 //! рисует их своими средствами. Сюда нельзя тянуть типы GUI: эффекты не должны
 //! зависеть от того, на чём нарисовано окно.
 
 mod analysis;
-mod bars;
-mod beat;
 mod equalizer;
-mod mirror;
-mod particles;
 mod scene;
 mod scope;
 mod silhouette;
@@ -44,56 +40,38 @@ pub trait Effect {
     }
 }
 
-/// Какие эффекты есть.
+/// Какие эффекты есть, в том порядке, в каком их перебирают Tab и клик по
+/// визуализатору.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EffectKind {
-    /// Полоски спектра снизу вверх.
+    /// Столбики из точек с пиком, который медленно опадает.
     #[default]
-    Bars,
-    /// Те же полоски, симметрично вверх и вниз от средней линии.
-    Mirror,
-    /// Осциллограмма: сама звуковая волна.
-    Scope,
-    /// Полоски и искры, которые взлетают на ударах баса.
-    Particles,
-    /// Столбики из точек с пиком, который медленно опадает: эффект карточки.
     Equalizer,
     /// Спектр плавной кривой с заливкой, позади — та же кривая из прошлых кадров,
-    /// выше и бледнее, как дальние горы: эффект карточки.
+    /// выше и бледнее, как дальние горы.
     Silhouette,
+    /// Осциллограмма: сама звуковая волна.
+    Scope,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 6] = [
-        Self::Bars,
-        Self::Mirror,
-        Self::Scope,
-        Self::Particles,
-        Self::Equalizer,
-        Self::Silhouette,
-    ];
+    pub const ALL: [Self; 3] = [Self::Equalizer, Self::Silhouette, Self::Scope];
 
     /// Название для людей.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bars => "Полоски",
-            Self::Mirror => "Зеркало",
-            Self::Scope => "Осциллограф",
-            Self::Particles => "Искры",
             Self::Equalizer => "Эквалайзер",
             Self::Silhouette => "Силуэт",
+            Self::Scope => "Осциллограф",
         }
     }
 
     /// Имя в настройках: не меняется, даже если поменяется название.
     pub fn id(self) -> &'static str {
         match self {
-            Self::Bars => "bars",
-            Self::Mirror => "mirror",
-            Self::Scope => "scope",
-            Self::Particles => "particles",
             Self::Equalizer => "equalizer",
             Self::Silhouette => "silhouette",
+            Self::Scope => "scope",
         }
     }
 
@@ -119,12 +97,9 @@ impl EffectKind {
     /// Новый эффект этого вида, с чистой анимацией.
     pub fn build(self) -> Box<dyn Effect> {
         match self {
-            Self::Bars => Box::new(bars::Bars),
-            Self::Mirror => Box::new(mirror::Mirror),
-            Self::Scope => Box::new(scope::Scope),
-            Self::Particles => Box::new(particles::Particles::default()),
             Self::Equalizer => Box::new(equalizer::Equalizer::default()),
             Self::Silhouette => Box::new(silhouette::Silhouette::default()),
+            Self::Scope => Box::new(scope::Scope),
         }
     }
 }
@@ -171,6 +146,21 @@ mod tests {
             }
         }
         bad
+    }
+
+    #[test]
+    fn effects_go_round_and_back() {
+        use EffectKind::*;
+        assert_eq!(EffectKind::default(), Equalizer);
+        assert_eq!(Equalizer.next(), Silhouette);
+        assert_eq!(Scope.next(), Equalizer);
+        assert_eq!(Equalizer.previous(), Scope);
+        for kind in EffectKind::ALL {
+            assert_eq!(kind.next().previous(), kind);
+            assert_eq!(EffectKind::from_id(kind.id()), Some(kind));
+        }
+        // Эффекты прежнего плеера: в настройках они могли остаться.
+        assert_eq!(EffectKind::from_id("bars"), None);
     }
 
     #[test]

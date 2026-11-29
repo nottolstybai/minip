@@ -147,7 +147,7 @@ impl Card {
         });
         let this = cx.weak_entity();
         let line = cx.new(|cx| Line::new(this, input.clone(), cx));
-        let effect = viz::card_effect(settings.effect());
+        let effect = settings.effect();
         let viz = cx.new(|cx| Viz::new(host.clone(), effect, start.fps, window, cx));
         let hero = cx.new(|cx| Hero::new(host.clone(), &viz, pinned, window, cx));
         let glow = cx.new(Glow::new);
@@ -702,13 +702,13 @@ impl Card {
 
     /// Tab и клик по визуализатору: следующий эффект.
     pub fn next_effect(&mut self, cx: &mut Context<Self>) {
-        let kind = viz::next_effect(self.viz.read(cx).effect());
+        let kind = self.viz.read(cx).effect().next();
         self.set_effect(kind, cx);
     }
 
     /// Shift+Tab: предыдущий эффект.
     pub fn prev_effect(&mut self, cx: &mut Context<Self>) {
-        let kind = viz::prev_effect(self.viz.read(cx).effect());
+        let kind = self.viz.read(cx).effect().previous();
         self.set_effect(kind, cx);
     }
 

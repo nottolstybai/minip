@@ -1,6 +1,5 @@
 //! Спектр: FFT последних семплов, разложенный по полоскам в логарифмическом масштабе.
 
-use std::ops::Range;
 use std::sync::Arc;
 
 use realfft::num_complex::Complex;
@@ -21,10 +20,6 @@ const KNEE: f32 = 200.0;
 /// Громкость в дБ, которая соответствует пустой и полной полоске.
 const DB_FLOOR: f32 = -64.0;
 const DB_CEIL: f32 = -14.0;
-/// Где искать удары: бочка и бас. Полоса шире самой бочки (50–100 Гц): в узкой
-/// полосе мало бинов, и у ровного шума энергия скачет так же, как от ударов. Выше
-/// начинаются малый барабан и вокал, они «стучат» не в такт.
-const BASS_MAX: f32 = 250.0;
 
 /// Полоска: бины FFT `lo..hi` и наклон в дБ.
 #[derive(Clone, Copy)]
@@ -41,14 +36,11 @@ pub(crate) struct Spectrum {
     input: Vec<f32>,
     output: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
-    /// Разметка полос и басовые бины для текущей частоты дискретизации.
+    /// Разметка полос для текущей частоты дискретизации.
     bands: Vec<Band>,
-    bass_bins: Range<usize>,
     bands_rate: u32,
     targets: Vec<f32>,
     levels: Vec<f32>,
-    /// Мощность баса в последнем окне; полная синусоида там дала бы ~1.
-    bass: f32,
 }
 
 impl Spectrum {
@@ -65,22 +57,15 @@ impl Spectrum {
             fft,
             window,
             bands: Vec::new(),
-            bass_bins: 0..0,
             bands_rate: 0,
             targets: vec![0.0; bars],
             levels: vec![0.0; bars],
-            bass: 0.0,
         }
     }
 
     /// Текущие высоты полосок.
     pub(crate) fn levels(&self) -> &[f32] {
         &self.levels
-    }
-
-    /// Мощность баса в последнем окне.
-    pub(crate) fn bass(&self) -> f32 {
-        self.bass
     }
 
     /// Посчитать, куда тянуться полоскам, по свежим семплам (от старых к новым).
@@ -97,9 +82,6 @@ impl Spectrum {
         }
         if self.bands_rate != rate || self.bands.len() != self.targets.len() {
             self.bands = layout(self.targets.len(), rate as f32, self.output.len());
-            let bin_hz = rate as f32 / FFT_SIZE as f32;
-            let bin = |hz: f32| ((hz / bin_hz).round() as usize).min(self.output.len());
-            self.bass_bins = bin(F_MIN)..bin(BASS_MAX).max(bin(F_MIN) + 1);
             self.bands_rate = rate;
         }
         // Полная синусоида с окном Ханна даёт амплитуду FFT_SIZE/4; сравниваем квадраты,
@@ -113,19 +95,11 @@ impl Spectrum {
             let db = 10.0 * (power * norm_sq).max(1e-18).log10() + b.tilt;
             *slot = ((db - DB_FLOOR) / (DB_CEIL - DB_FLOOR)).clamp(0.0, 1.0);
         }
-        // Для ударов нужна вся энергия баса, а не самый громкий бин: бочка размазана
-        // по нескольким бинам и сдвигается по высоте, пока звучит.
-        self.bass = self
-            .output
-            .get(self.bass_bins.clone())
-            .map_or(0.0, |bins| bins.iter().map(|c| c.norm_sqr()).sum::<f32>())
-            * norm_sq;
     }
 
-    /// Звука нет: полоски опадают, баса нет.
+    /// Звука нет: полоски опадают.
     pub(crate) fn silence(&mut self) {
         self.targets.fill(0.0);
-        self.bass = 0.0;
     }
 
     /// Сдвинуть полоски к целям за `dt` секунд. Сглаживание считается по времени,

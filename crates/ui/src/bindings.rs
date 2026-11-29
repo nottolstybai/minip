@@ -157,10 +157,6 @@ pub fn id(cmd: Cmd) -> &'static str {
             EffectKind::Equalizer => "effect_equalizer",
             EffectKind::Silhouette => "effect_silhouette",
             EffectKind::Scope => "effect_scope",
-            // Этих в карточке нет, но имя у команды должно быть своё у каждой.
-            EffectKind::Bars => "effect_bars",
-            EffectKind::Mirror => "effect_mirror",
-            EffectKind::Particles => "effect_particles",
         },
         Cmd::Logout => "logout",
     }

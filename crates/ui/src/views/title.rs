@@ -66,15 +66,6 @@ impl Title {
         }
     }
 
-    /// Места под название стало больше или меньше (появилась булавка).
-    pub fn set_room(&mut self, room: f32, cx: &mut Context<Self>) {
-        if self.room != room {
-            self.room = room;
-            self.rewind();
-            cx.notify();
-        }
-    }
-
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let (text, _) = headline(self.host.read(cx).ctl());
         if text != self.text {

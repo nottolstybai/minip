@@ -12,9 +12,6 @@
 
 // Без консоли в release; в отладочной сборке она нужна для сообщений об ошибках.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-// ВРЕМЕННО, пока части карточки пишутся параллельно и ещё не сведены: новая часть
-// какое-то время никем не вызывается. Убрать, когда всё подключено.
-#![allow(dead_code)]
 
 mod bindings;
 mod card;
@@ -117,7 +114,7 @@ fn main() {
             theme.cursor_blink = CursorBlink::blinking(Duration::from_millis(500))
                 .with_idle_timeout(Duration::from_secs(5));
         });
-        let onest = include_bytes!("../../app/assets/fonts/Onest.ttf");
+        let onest = include_bytes!("../assets/fonts/Onest.ttf");
         if let Err(e) = cx.text_system().add_fonts(vec![Cow::Borrowed(onest)]) {
             eprintln!("minip: шрифт: {e}");
         }

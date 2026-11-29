@@ -212,7 +212,7 @@ impl Settings {
 
 /// Прочитать настройки. Ok(None) — файла нет; Err — файл испорчен (например, опечатка
 /// при ручной правке): такой файл нельзя молча затирать настройками по умолчанию.
-pub fn read_settings() -> Result<Option<Settings>> {
+fn read_settings() -> Result<Option<Settings>> {
     match std::fs::read_to_string(dir().join("settings.json")) {
         Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -238,7 +238,7 @@ pub fn update_settings(current: &Settings, change: impl Fn(&mut Settings)) -> Re
 }
 
 /// Записать через временный файл: оборванная запись не оставит полфайла.
-pub fn save_settings(s: &Settings) -> Result<()> {
+fn save_settings(s: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir())?;
     let tmp = dir().join("settings.json.tmp");
     std::fs::write(&tmp, serde_json::to_string_pretty(s)?)?;

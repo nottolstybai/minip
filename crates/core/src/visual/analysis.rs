@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use super::beat::Beat;
 use super::spectrum::Spectrum;
 use super::wave::{POINTS, Trigger};
 use crate::audio::{Read, SampleRing};
@@ -24,7 +23,7 @@ const LEVEL_RELEASE: f32 = 0.5;
 /// и виджет не перестанет заказывать кадры.
 const EPS: f32 = 1e-4;
 
-/// Что слышно сейчас: полоски спектра, осциллограмма, удары баса и уровень.
+/// Что слышно сейчас: полоски спектра, осциллограмма и уровень.
 /// Считается из [`SampleRing`] раз в кадр; эффекты только читают его.
 ///
 /// FFT считается, только когда пришли новые семплы. Если звук не приходит, всё
@@ -39,7 +38,6 @@ pub struct Analysis {
     /// Когда кадры пошли снова после перерыва.
     resumed: Option<Instant>,
     spectrum: Spectrum,
-    beat: Beat,
     trigger: Trigger,
     /// Свежая осциллограмма и та, что на экране (тянется к свежей).
     wave_target: [f32; POINTS],
@@ -58,7 +56,6 @@ impl Analysis {
             last: None,
             resumed: None,
             spectrum: Spectrum::new(bars),
-            beat: Beat::default(),
             trigger: Trigger::default(),
             wave_target: [0.0; POINTS],
             wave: [0.0; POINTS],
@@ -107,7 +104,6 @@ impl Analysis {
         }
 
         self.spectrum.smooth(dt);
-        self.beat.update(self.spectrum.bass(), dt);
         let k = ease(dt, WAVE_LAG);
         for (w, &t) in self.wave.iter_mut().zip(&self.wave_target) {
             approach(w, t, k);
@@ -137,11 +133,6 @@ impl Analysis {
         self.level
     }
 
-    /// Удар баса на этом кадре: сила от 0 до 1.
-    pub fn beat(&self) -> Option<f32> {
-        self.beat.onset()
-    }
-
     /// Всё опало: полоски и осциллограмма на нуле, рисовать нечего.
     pub fn silent(&self) -> bool {
         self.bars().iter().all(|&b| b == 0.0) && self.wave.iter().all(|&w| w == 0.0)
@@ -163,7 +154,7 @@ fn approach(value: &mut f32, target: f32, k: f32) {
 
 #[cfg(test)]
 mod tests {
-    use crate::visual::testing::{RATE, Rig, kicks, noise};
+    use crate::visual::testing::{RATE, Rig};
 
     fn tone(t: usize) -> f32 {
         0.5 * (std::f32::consts::TAU * 200.0 * t as f32 / RATE as f32).sin()
@@ -204,37 +195,5 @@ mod tests {
             "осциллограмма схлопнулась"
         );
         assert!(peak(rig.analysis.bars()) > 0.9 * bars, "полоски упали");
-    }
-
-    /// Когда (в секундах от начала) найдутся удары за `frames` кадров сигнала и какая
-    /// под конец энергия баса.
-    fn beats(signal: fn(usize) -> f32, frames: usize) -> (Vec<f32>, f32) {
-        let mut rig = Rig::new();
-        let mut t = 0.0;
-        let found = (0..frames)
-            .filter_map(|_| {
-                t += rig.play(signal);
-                rig.analysis.beat().map(|_| t)
-            })
-            .collect();
-        (found, rig.analysis.spectrum.bass())
-    }
-
-    #[test]
-    fn beats_follow_the_kick_and_not_steady_noise() {
-        // 4 секунды бочки — 8 ударов. Первый только заводит среднее; остальные
-        // находятся вскоре после начала своего удара: окно FFT и сглаживание дают
-        // задержку около 0,1 с.
-        let (found, _) = beats(kicks, 250);
-        assert!((7..=8).contains(&found.len()), "удары: {found:?}");
-        assert!(
-            found.iter().all(|t| t % 0.5 < 0.15),
-            "удары не в такт: {found:?}"
-        );
-
-        // Шум громкий, бас в нём есть, но ровный: ударов нет.
-        let (found, bass) = beats(noise, 250);
-        assert!(bass > 1e-3, "в шуме должен быть бас: {bass}");
-        assert!(found.is_empty(), "удары в шуме: {found:?}");
     }
 }

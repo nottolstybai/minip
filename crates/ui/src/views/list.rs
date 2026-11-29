@@ -145,10 +145,6 @@ impl List {
         self.selected
     }
 
-    pub fn rows(&self) -> usize {
-        self.places.len()
-    }
-
     /// Прокрутить так, чтобы выбранная строка была видна. У первой строки
     /// показываем и всё, что над ней: заголовок группы.
     fn reveal(&self) {

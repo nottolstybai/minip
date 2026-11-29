@@ -46,7 +46,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Pipes",
 ] }
 
-# Всё, кроме objc2-media-player, уже приходит с winit.
+# macOS: медиапанель, повторный запуск .app, значок.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 block2 = "0.6"
