@@ -29,8 +29,12 @@ pub enum Shape {
         h: f32,
         radius: f32,
     },
-    /// Ломаная: [`Scene::points`] с этими номерами.
+    /// Ломаная: [`Scene::points`] с этими номерами. Бывает только в слое линий.
     Line { points: Range<usize> },
+    /// Область под кривой: [`Scene::points`] с этими номерами, слева направо.
+    /// Снизу она замкнута до нижнего края холста: рисующий сам опускает её края
+    /// на высоту холста. Бывает только в слое заливки.
+    Area { points: Range<usize> },
 }
 
 /// Слой: заливка и номера его фигур.
@@ -63,7 +67,7 @@ impl Scene {
         })
     }
 
-    /// Точки ломаной [`Shape::Line`].
+    /// Точки ломаной [`Shape::Line`] или кривой над областью [`Shape::Area`].
     pub fn points(&self, line: &Range<usize>) -> &[[f32; 2]] {
         self.points.get(line.clone()).unwrap_or_default()
     }
@@ -94,6 +98,13 @@ impl Scene {
             l.shapes.end = self.shapes.len();
         }
     }
+
+    /// Дописать точки фигуры; возвращает их номера.
+    fn extend(&mut self, points: impl IntoIterator<Item = [f32; 2]>) -> Range<usize> {
+        let start = self.points.len();
+        self.points.extend(points);
+        start..self.points.len()
+    }
 }
 
 /// Добавляет фигуры в слой заливки.
@@ -108,6 +119,12 @@ impl Fills<'_> {
     pub fn circle(&mut self, x: f32, y: f32, r: f32) {
         self.rect(x - r, y - r, 2.0 * r, 2.0 * r, r);
     }
+
+    /// Область под кривой `points` (слева направо) до нижнего края холста.
+    pub fn area(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
+        let points = self.0.extend(points);
+        self.0.push(Shape::Area { points });
+    }
 }
 
 /// Добавляет ломаные в слой линий.
@@ -115,10 +132,7 @@ pub struct Strokes<'a>(&'a mut Scene);
 
 impl Strokes<'_> {
     pub fn line(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
-        let scene = &mut *self.0;
-        let start = scene.points.len();
-        scene.points.extend(points);
-        let end = scene.points.len();
-        scene.push(Shape::Line { points: start..end });
+        let points = self.0.extend(points);
+        self.0.push(Shape::Line { points });
     }
 }

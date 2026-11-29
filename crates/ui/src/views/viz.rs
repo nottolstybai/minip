@@ -3,6 +3,9 @@
 //! Единственная часть карточки, которая рисует кадры сама. Кадры идут от развёртки
 //! монитора (`on_next_frame`), а не от таймера: у спрятанного окна они встают сами.
 //! Пока рисовать нечего — пауза, тишина — следующий кадр не заказывается вовсе.
+//!
+//! Клик по картинке выше шкалы трека — следующий эффект: визуализатор только
+//! сообщает о нём ([`NextEffect`]), а сменить, запомнить и сказать — дело карточки.
 
 use std::time::{Duration, Instant};
 
@@ -27,6 +30,52 @@ const BAR: f32 = 3.0;
 /// Во сколько раз гаснет картинка под списком.
 const DIM: f32 = 0.18;
 
+/// Эффекты карточки по порядку: так их перебирают Tab и клик по визуализатору.
+/// Остальные виды [`EffectKind`] (полоски, зеркало, искры) — для плеера на iced.
+pub const EFFECTS: [EffectKind; 3] = [
+    EffectKind::Equalizer,
+    EffectKind::Silhouette,
+    EffectKind::Scope,
+];
+
+/// Эффект из настроек, если он есть в карточке; иначе эквалайзер. Пока эффект
+/// не выбирали, в настройках по умолчанию полоски старого плеера.
+pub fn card_effect(kind: EffectKind) -> EffectKind {
+    if EFFECTS.contains(&kind) {
+        kind
+    } else {
+        EffectKind::Equalizer
+    }
+}
+
+/// Следующий эффект карточки по кругу.
+pub fn next_effect(kind: EffectKind) -> EffectKind {
+    step(kind, 1)
+}
+
+/// Предыдущий эффект карточки по кругу.
+pub fn prev_effect(kind: EffectKind) -> EffectKind {
+    step(kind, EFFECTS.len() - 1)
+}
+
+fn step(kind: EffectKind, by: usize) -> EffectKind {
+    let i = EFFECTS.iter().position(|&k| k == kind).unwrap_or(0);
+    EFFECTS[(i + by) % EFFECTS.len()]
+}
+
+/// Подсказка о смене эффекта: «Визуализатор: силуэт». Подсказка берёт строку,
+/// которая живёт всю работу программы, поэтому строки готовые.
+pub fn announce(kind: EffectKind) -> &'static str {
+    match kind {
+        EffectKind::Equalizer => "Визуализатор: эквалайзер",
+        EffectKind::Silhouette => "Визуализатор: силуэт",
+        EffectKind::Scope => "Визуализатор: осциллограф",
+        EffectKind::Bars => "Визуализатор: полоски",
+        EffectKind::Mirror => "Визуализатор: зеркало",
+        EffectKind::Particles => "Визуализатор: искры",
+    }
+}
+
 /// Трек дошёл до новой секунды: пора обновить время на карточке.
 pub struct Second;
 
@@ -34,9 +83,13 @@ pub struct Second;
 /// своих кадров ему не нужно, и на паузе оно стоит вместе с визуализатором.
 pub struct Frame;
 
+/// По картинке кликнули: пора следующий эффект.
+pub struct NextEffect;
+
 pub struct Viz {
     host: Entity<Host>,
     analysis: Analysis,
+    kind: EffectKind,
     effect: Box<dyn Effect>,
     /// Фигуры последнего кадра. Буфер живёт между кадрами.
     scene: Scene,
@@ -100,10 +153,12 @@ impl Meter {
 
 impl EventEmitter<Second> for Viz {}
 impl EventEmitter<Frame> for Viz {}
+impl EventEmitter<NextEffect> for Viz {}
 
 impl Viz {
     pub fn new(
         host: Entity<Host>,
+        kind: EffectKind,
         meter: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -116,7 +171,8 @@ impl Viz {
         let mut this = Self {
             host,
             analysis: Analysis::new(BARS),
-            effect: EffectKind::Equalizer.build(),
+            kind,
+            effect: kind.build(),
             scene: Scene::default(),
             frozen: false,
             seekable: false,
@@ -142,6 +198,20 @@ impl Viz {
             self.dim = dim;
             cx.notify();
         }
+    }
+
+    /// Какой эффект показан.
+    pub fn effect(&self) -> EffectKind {
+        self.kind
+    }
+
+    /// Сменить эффект: его анимация начинается с чистого листа. Картинка
+    /// пересобирается сразу — на паузе кадров нет, а показать новый эффект надо.
+    pub fn set_effect(&mut self, kind: EffectKind, cx: &mut Context<Self>) {
+        self.kind = kind;
+        self.effect = kind.build();
+        self.compose();
+        cx.notify();
     }
 
     fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
@@ -249,28 +319,19 @@ impl Viz {
         let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let dim = if self.dim { DIM } else { 1.0 };
         for (paint, shapes) in self.scene.layers() {
-            // Линий у эквалайзера нет; появятся с осциллографом.
-            let Paint::Fill { alpha } = paint else {
-                continue;
-            };
-            // Слой сцены — один слой gpui. Иначе gpui для каждой фигуры отдельно ищет
-            // её место в порядке наложения, и на сотнях точек это съедает почти всё
-            // время кадра. Фигуры одного слоя друг друга не перекрывают.
-            window.paint_layer(|window| {
-                for shape in shapes {
-                    let Shape::Rect { x, y, w, h, radius } = *shape else {
-                        continue;
-                    };
-                    let a = alpha * ((y + h / 2.0) / FADE).min(1.0) * dim;
-                    // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
-                    if a < FAINT {
-                        continue;
-                    }
-                    let color = look.at((x + w / 2.0) / W, a);
-                    let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
-                    window.paint_quad(fill(dot, color).corner_radii(px(radius)));
+            match paint {
+                Paint::Fill { alpha } => {
+                    paint_dots(shapes, alpha * dim, x0, y0, look, window);
+                    paint_path(alpha * dim, look, window, || {
+                        areas(&self.scene, shapes, x0, y0)
+                    });
                 }
-            });
+                Paint::Stroke { alpha, width } => {
+                    paint_path(alpha * dim, look, window, || {
+                        lines(&self.scene, shapes, x0, y0, width)
+                    });
+                }
+            }
         }
 
         // Шкала трека — нижний край визуализатора.
@@ -299,24 +360,153 @@ impl Viz {
     }
 }
 
+/// Прямоугольники и точки слоя заливки. Сверху они растворяются в фоне.
+fn paint_dots(shapes: &[Shape], alpha: f32, x0: f32, y0: f32, look: &Look, window: &mut Window) {
+    if !shapes.iter().any(|s| matches!(s, Shape::Rect { .. })) {
+        return;
+    }
+    // Слой сцены — один слой gpui. Иначе gpui для каждой фигуры отдельно ищет
+    // её место в порядке наложения, и на сотнях точек это съедает почти всё
+    // время кадра. Фигуры одного слоя друг друга не перекрывают.
+    window.paint_layer(|window| {
+        for shape in shapes {
+            let Shape::Rect { x, y, w, h, radius } = *shape else {
+                continue;
+            };
+            let a = alpha * ((y + h / 2.0) / FADE).min(1.0);
+            // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
+            if a < FAINT {
+                continue;
+            }
+            let color = look.at((x + w / 2.0) / W, a);
+            let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
+            window.paint_quad(fill(dot, color).corner_radii(px(radius)));
+        }
+    });
+}
+
+/// Нарисовать путь слоя градиентом акцентов. Почти прозрачный слой (под списком —
+/// дальние заливки силуэта) не стоит и строить. Верх путей, в отличие от точек,
+/// не растворяется: линия тонкая и держится низко.
+///
+/// Путь gpui выделяет память на каждой отрисовке; на шести путях за кадр это пока
+/// терпимо.
+fn paint_path(alpha: f32, look: &Look, window: &mut Window, build: impl FnOnce() -> Option<Path>) {
+    if alpha < FAINT {
+        return;
+    }
+    if let Some(path) = build() {
+        window.paint_path(path, gradient(look, alpha));
+    }
+}
+
+/// Градиент акцентов на всю ширину пути. В градиенте gpui только две точки: для
+/// линий и заливок хватает крайних цветов.
+fn gradient(look: &Look, alpha: f32) -> Background {
+    linear_gradient(
+        90.,
+        linear_color_stop(look.at(0., alpha), 0.),
+        linear_color_stop(look.at(1., alpha), 1.),
+    )
+}
+
+/// Ломаные слоя линий — одним путём. None — линий в слое нет.
+fn lines(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, width: f32) -> Option<Path> {
+    let mut path = PathBuilder::stroke(px(width));
+    // Как обещает сцена: стыки срезаны, концы круглые — линия не выходит за свои
+    // точки дальше чем на полтолщины.
+    if let PathStyle::Stroke(options) = &mut path.style {
+        options.line_cap = LineCap::Round;
+        options.line_join = LineJoin::Bevel;
+    }
+    let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
+    let mut any = false;
+    for shape in shapes {
+        let Shape::Line { points } = shape else {
+            continue;
+        };
+        let Some((&first, rest)) = scene.points(points).split_first() else {
+            continue;
+        };
+        path.move_to(at(first));
+        for &p in rest {
+            path.line_to(at(p));
+        }
+        any = true;
+    }
+    any.then(|| path.build().ok()).flatten()
+}
+
+/// Области слоя заливки — одним путём: каждая — кривая, замкнутая вниз до нижнего
+/// края холста. None — областей в слое нет.
+fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32) -> Option<Path> {
+    // Области одного слоя могут перекрыться: пусть сложатся, а не вычтутся.
+    let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }));
+    let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
+    let mut any = false;
+    for shape in shapes {
+        let Shape::Area { points } = shape else {
+            continue;
+        };
+        let points = scene.points(points);
+        let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
+            continue;
+        };
+        path.move_to(at(first));
+        for &p in &points[1..] {
+            path.line_to(at(p));
+        }
+        path.line_to(at([last[0], H]));
+        path.line_to(at([first[0], H]));
+        path.close();
+        any = true;
+    }
+    any.then(|| path.build().ok()).flatten()
+}
+
 impl Render for Viz {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         let seek = (self.seekable && !self.dim).then(|| (self.host.clone(), self.duration));
-        // Под списком шкала мышь не ловит.
+        // Под списком визуализатор мышь не ловит.
         let catches = !self.dim;
         canvas(
-            // Полоса у шкалы трека ловит мышь.
+            // Картинка и полоса у шкалы трека под ней ловят мышь каждая своё.
             move |bounds, window, _| {
-                let zone = Bounds::new(
-                    point(bounds.origin.x, bounds.bottom() - px(SEEK_ZONE)),
-                    size(bounds.size.width, px(SEEK_ZONE)),
-                );
-                catches.then(|| window.insert_hitbox(zone, HitboxBehavior::Normal))
+                catches.then(|| {
+                    let split = bounds.bottom() - px(SEEK_ZONE);
+                    let art = Bounds::new(
+                        bounds.origin,
+                        size(bounds.size.width, split - bounds.origin.y),
+                    );
+                    let zone = Bounds::new(
+                        point(bounds.origin.x, split),
+                        size(bounds.size.width, px(SEEK_ZONE)),
+                    );
+                    (
+                        window.insert_hitbox(art, HitboxBehavior::Normal),
+                        window.insert_hitbox(zone, HitboxBehavior::Normal),
+                    )
+                })
             },
-            move |bounds, zone, window, cx| {
+            move |bounds, zones, window, cx| {
                 this.read(cx).paint(bounds, cx.global::<Look>(), window);
-                let (Some(zone), Some((host, duration))) = (zone, seek) else {
+                let Some((art, zone)) = zones else {
+                    return;
+                };
+                // Клик по картинке — следующий эффект. Сменит его карточка.
+                window.set_cursor_style(CursorStyle::PointingHand, &art);
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && art.is_hovered(window)
+                    {
+                        this.update(cx, |_, cx| cx.emit(NextEffect));
+                    }
+                });
+                let Some((host, duration)) = seek else {
                     return;
                 };
                 window.set_cursor_style(CursorStyle::PointingHand, &zone);
@@ -359,7 +549,39 @@ mod tests {
     // и заслонил обычный.
     use std::time::Duration;
 
-    use super::frame_gap;
+    use minip_core::visual::EffectKind;
+
+    use super::{EFFECTS, announce, card_effect, frame_gap, next_effect, prev_effect};
+
+    #[test]
+    fn effects_go_round_and_back() {
+        use EffectKind::*;
+        assert_eq!(EFFECTS, [Equalizer, Silhouette, Scope]);
+        assert_eq!(next_effect(Equalizer), Silhouette);
+        assert_eq!(next_effect(Scope), Equalizer);
+        assert_eq!(prev_effect(Equalizer), Scope);
+        assert_eq!(prev_effect(Silhouette), Equalizer);
+        for kind in EFFECTS {
+            assert_eq!(prev_effect(next_effect(kind)), kind);
+        }
+    }
+
+    #[test]
+    fn the_card_starts_with_its_own_effect() {
+        assert_eq!(card_effect(EffectKind::Silhouette), EffectKind::Silhouette);
+        assert_eq!(card_effect(EffectKind::Scope), EffectKind::Scope);
+        // В настройках по умолчанию — полоски старого плеера.
+        assert_eq!(card_effect(EffectKind::default()), EffectKind::Equalizer);
+        assert_eq!(card_effect(EffectKind::Particles), EffectKind::Equalizer);
+    }
+
+    #[test]
+    fn the_toast_names_the_effect() {
+        for kind in EffectKind::ALL {
+            let expected = format!("Визуализатор: {}", kind.label().to_lowercase());
+            assert_eq!(announce(kind), expected);
+        }
+    }
 
     /// Сколько кадров в секунду выйдет на мониторе с такой частотой.
     fn fps(hz: f32) -> f32 {

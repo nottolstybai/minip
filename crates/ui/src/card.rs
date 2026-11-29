@@ -19,6 +19,7 @@ use minip_core::hotkey::{Action as HotkeyAction, Hotkeys};
 use minip_core::model::Track;
 use minip_core::single;
 use minip_core::tray::{Tray, TrayAction};
+use minip_core::visual::EffectKind;
 
 use crate::bindings::Bindings;
 use crate::host::{Changed, Host};
@@ -31,7 +32,7 @@ use crate::views::list::{Item, List, Picked, Row};
 use crate::views::login::Login;
 use crate::views::title::Title;
 use crate::views::toast::Toast;
-use crate::views::viz::Viz;
+use crate::views::viz::{self, Viz};
 use crate::{Start, platform};
 
 /// Клик по иконке трея сначала забирает фокус у окна (оно прячется), потом приходит
@@ -140,7 +141,8 @@ impl Card {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(line::PLACEHOLDER));
         let this = cx.weak_entity();
         let line = cx.new(|cx| Line::new(this, input.clone(), cx));
-        let viz = cx.new(|cx| Viz::new(host.clone(), start.fps, window, cx));
+        let effect = viz::card_effect(settings.effect());
+        let viz = cx.new(|cx| Viz::new(host.clone(), effect, start.fps, window, cx));
         let hero = cx.new(|cx| Hero::new(host.clone(), &viz, pinned, window, cx));
         let glow = cx.new(Glow::new);
         let title = cx.new(|cx| Title::new(host.clone(), &viz, title_room(), cx));
@@ -186,6 +188,10 @@ impl Card {
             }),
             cx.subscribe_in(&host, window, |card, _, event: &Changed, window, cx| {
                 card.changed(event.0, window, cx)
+            }),
+            // Клик по визуализатору: следующий эффект.
+            cx.subscribe(&viz, |card, _, _: &viz::NextEffect, cx| {
+                card.next_effect(cx)
             }),
             // Как Spotlight: ушёл в другое окно — карточка прячется. Не прячется
             // закреплённая и экран входа: код вводят в браузере.
@@ -656,6 +662,33 @@ impl Card {
             "Откреплено"
         };
         self.toast.update(cx, |toast, cx| toast.say(text, cx));
+    }
+
+    // ——— Визуализатор ———
+
+    /// Tab и клик по визуализатору: следующий эффект.
+    pub fn next_effect(&mut self, cx: &mut Context<Self>) {
+        let kind = viz::next_effect(self.viz.read(cx).effect());
+        self.set_effect(kind, cx);
+    }
+
+    /// Shift+Tab: предыдущий эффект.
+    pub fn prev_effect(&mut self, cx: &mut Context<Self>) {
+        let kind = viz::prev_effect(self.viz.read(cx).effect());
+        self.set_effect(kind, cx);
+    }
+
+    /// Показать эффект и запомнить его до следующего запуска.
+    fn set_effect(&mut self, kind: EffectKind, cx: &mut Context<Self>) {
+        self.viz.update(cx, |viz, cx| viz.set_effect(kind, cx));
+        self.settings.effect = Some(kind.id().into());
+        self.save(|s| s.effect = Some(kind.id().into()));
+        self.toast
+            .update(cx, |toast, cx| toast.say(viz::announce(kind), cx));
+        // В палитре текущий эффект помечен «сейчас».
+        if self.mode == Mode::Palette {
+            self.refresh_list(cx);
+        }
     }
 
     // ——— Окно ———

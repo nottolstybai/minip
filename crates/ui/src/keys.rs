@@ -1,4 +1,5 @@
-//! Клавиши, на которых держится сама карточка: палитра, Esc, стрелки по списку.
+//! Клавиши, на которых держится сама карточка: палитра, Esc, стрелки по списку,
+//! Tab по эффектам визуализатора.
 //! Сочетания команд (Ctrl+L, Alt+→…) переназначаются в палитре и живут в
 //! `bindings.rs`.
 //!
@@ -15,7 +16,8 @@ actions!(
         SelectPrev,
         OpenPalette,
         OpenHotkeys,
-        Nothing
+        NextEffect,
+        PrevEffect
     ]
 );
 
@@ -34,8 +36,8 @@ pub fn bind(cx: &mut App) {
         // Стрелки ходят по списку, а не по строке ввода: она однострочная.
         KeyBinding::new("down", SelectNext, Some(INPUT)),
         KeyBinding::new("up", SelectPrev, Some(INPUT)),
-        // Эффект пока один: Tab ничего не делает, но и отступ в строку не ставит.
-        KeyBinding::new("tab", Nothing, Some(INPUT)),
-        KeyBinding::new("shift-tab", Nothing, Some(INPUT)),
+        // Tab перебирает эффекты визуализатора, а не ставит отступ в строку.
+        KeyBinding::new("tab", NextEffect, Some(INPUT)),
+        KeyBinding::new("shift-tab", PrevEffect, Some(INPUT)),
     ]);
 }

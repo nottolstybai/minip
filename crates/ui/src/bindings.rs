@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use gpui_kit::Keystroke;
+use minip_core::visual::EffectKind;
 
 use crate::commands::{self, Cmd};
 
@@ -150,6 +151,17 @@ pub fn id(cmd: Cmd) -> &'static str {
         Cmd::Pin => "pin",
         Cmd::Hide => "hide",
         Cmd::Quit => "quit",
+        Cmd::NextEffect => "next_effect",
+        Cmd::PrevEffect => "prev_effect",
+        Cmd::Effect(kind) => match kind {
+            EffectKind::Equalizer => "effect_equalizer",
+            EffectKind::Silhouette => "effect_silhouette",
+            EffectKind::Scope => "effect_scope",
+            // Этих в карточке нет, но имя у команды должно быть своё у каждой.
+            EffectKind::Bars => "effect_bars",
+            EffectKind::Mirror => "effect_mirror",
+            EffectKind::Particles => "effect_particles",
+        },
         Cmd::Logout => "logout",
     }
 }
@@ -175,6 +187,8 @@ pub fn fixed(cmd: Cmd) -> Option<&'static str> {
     match cmd {
         Cmd::Own => Some("down"),
         Cmd::Hide => Some("escape"),
+        Cmd::NextEffect => Some("tab"),
+        Cmd::PrevEffect => Some("shift tab"),
         _ => None,
     }
 }
@@ -200,7 +214,7 @@ const RESERVED: [&str; 14] = [
 /// Почему сочетание не назначить.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
-    /// Клавиша самой карточки (↓, Esc).
+    /// Клавиша самой карточки (↓, Esc, Tab).
     Fixed,
     /// Без Ctrl, Alt или Win клавиша печатала бы в строку ввода.
     NeedsModifier,
@@ -310,8 +324,10 @@ impl Bindings {
 mod tests {
     use std::collections::BTreeMap;
 
+    use minip_core::visual::EffectKind;
+
     use super::{Bindings, Combo, Problem, id};
-    use crate::commands::Cmd;
+    use crate::commands::{self, Cmd};
 
     fn combo(text: &str) -> Combo {
         Combo::parse(text).unwrap()
@@ -394,6 +410,43 @@ mod tests {
                 .text()
                 .starts_with("Уже назначено: ")
         );
+    }
+
+    #[test]
+    fn tab_switches_effects_and_cannot_be_rebound() {
+        let saved = BTreeMap::from([(id(Cmd::NextEffect).to_string(), "ctrl e".to_string())]);
+        let b = Bindings::load(&saved);
+        assert_eq!(b.get(Cmd::NextEffect), Some(combo("tab")));
+        assert_eq!(b.get(Cmd::PrevEffect), Some(combo("shift tab")));
+        assert_eq!(b.get(Cmd::PrevEffect).unwrap().chips(), ["Shift", "Tab"]);
+        assert_eq!(b.find(&combo("tab")), None, "Tab работает своей привязкой");
+        assert_eq!(b.find(&combo("ctrl e")), None);
+        assert_eq!(
+            b.check(Cmd::NextEffect, &combo("ctrl e")),
+            Err(Problem::Fixed)
+        );
+    }
+
+    #[test]
+    fn an_effect_gets_a_shortcut_only_when_asked() {
+        let silhouette = Cmd::Effect(EffectKind::Silhouette);
+        assert_eq!(Bindings::load(&BTreeMap::new()).get(silhouette), None);
+        let saved = BTreeMap::from([(id(silhouette).to_string(), "alt 2".to_string())]);
+        let b = Bindings::load(&saved);
+        assert_eq!(b.find(&combo("alt 2")), Some(silhouette));
+        assert_eq!(id(silhouette), "effect_silhouette");
+    }
+
+    #[test]
+    fn every_command_has_its_own_id() {
+        let ids: Vec<&str> = commands::entries(&commands::State::default())
+            .into_iter()
+            .map(|e| id(e.cmd))
+            .collect();
+        let mut unique = ids.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
     }
 
     #[test]

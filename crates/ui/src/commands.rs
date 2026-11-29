@@ -3,6 +3,9 @@
 //! Без gpui: список и поиск — чистые функции, экран только рисует их результат.
 
 use minip_core::hotkey::Action;
+use minip_core::visual::EffectKind;
+
+use crate::views::viz::EFFECTS;
 
 /// Группа палитры. Порядок вариантов — порядок групп на экране.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -10,15 +13,17 @@ pub enum Group {
     Playback,
     Music,
     Window,
+    Visualizer,
     Hotkeys,
     Account,
 }
 
 impl Group {
-    pub const ALL: [Group; 5] = [
+    pub const ALL: [Group; 6] = [
         Group::Playback,
         Group::Music,
         Group::Window,
+        Group::Visualizer,
         Group::Hotkeys,
         Group::Account,
     ];
@@ -28,6 +33,7 @@ impl Group {
             Group::Playback => "Воспроизведение",
             Group::Music => "Музыка",
             Group::Window => "Окно",
+            Group::Visualizer => "Визуализатор",
             Group::Hotkeys => "Глобальные сочетания",
             Group::Account => "Аккаунт",
         }
@@ -53,6 +59,10 @@ pub enum Cmd {
     Pin,
     Hide,
     Quit,
+    NextEffect,
+    PrevEffect,
+    /// Показать этот эффект визуализатора.
+    Effect(EffectKind),
     Logout,
 }
 
@@ -65,6 +75,8 @@ pub struct State {
     pub liked: bool,
     /// Подпись под «Выйти из аккаунта»: «Имя · Плюс» или «Имя · без Плюса». None — аккаунт ещё не загружен.
     pub account: Option<String>,
+    /// Эффект визуализатора сейчас: его строка помечена.
+    pub effect: EffectKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -78,6 +90,8 @@ pub struct Entry {
     pub words: &'static str,
     /// Вторая строка под названием.
     pub sub: Option<String>,
+    /// Выбрано сейчас: справа пометка «сейчас».
+    pub now: bool,
 }
 
 /// Строка палитры.
@@ -98,10 +112,11 @@ pub fn entries(state: &State) -> Vec<Entry> {
         keys,
         words,
         sub: None,
+        now: false,
     };
     use Cmd::*;
     use Group::*;
-    vec![
+    let mut out = vec![
         cmd(Toggle, Playback, "Играть / пауза", &["Space"], "плей стоп"),
         cmd(
             Next,
@@ -202,11 +217,37 @@ pub fn entries(state: &State) -> Vec<Entry> {
             &[],
             "закрыть выход завершить",
         ),
-        Entry {
-            sub: state.account.clone(),
-            ..cmd(Logout, Account, "Выйти из аккаунта", &[], "")
-        },
-    ]
+        cmd(
+            NextEffect,
+            Visualizer,
+            "Следующий эффект",
+            &["Tab"],
+            "эффект визуализатор",
+        ),
+        cmd(
+            PrevEffect,
+            Visualizer,
+            "Предыдущий эффект",
+            &["Shift", "Tab"],
+            "эффект визуализатор",
+        ),
+    ];
+    // По строке на каждый эффект: сочетания у них нет, его можно назначить.
+    out.extend(EFFECTS.map(|kind| Entry {
+        now: kind == state.effect,
+        ..cmd(
+            Effect(kind),
+            Visualizer,
+            kind.label(),
+            &[],
+            "эффект визуализатор",
+        )
+    }));
+    out.push(Entry {
+        sub: state.account.clone(),
+        ..cmd(Logout, Account, "Выйти из аккаунта", &[], "")
+    });
+    out
 }
 
 /// Что показать в палитре по запросу. Пустой запрос — всё. Заголовок ставится
@@ -253,6 +294,7 @@ pub fn find(query: &str, state: &State) -> Vec<Found> {
 mod tests {
     use super::{Cmd, Found, Group, State, entries, find};
     use minip_core::hotkey::Action;
+    use minip_core::visual::EffectKind;
 
     fn names(found: &[Found]) -> Vec<String> {
         found
@@ -360,6 +402,7 @@ mod tests {
             pinned: true,
             account: Some("Имя · Плюс".into()),
             liked: true,
+            effect: EffectKind::Scope,
         };
         assert_eq!(name(&off, Cmd::Shuffle), Some("Перемешать"));
         assert_eq!(name(&on, Cmd::Shuffle), Some("Играть по порядку"));
@@ -371,6 +414,52 @@ mod tests {
             ["# Аккаунт", "Выйти из аккаунта"]
         );
         assert!(find("плюс", &off).is_empty());
+    }
+
+    #[test]
+    fn the_visualizer_group_lists_every_effect_and_marks_the_current() {
+        let state = State {
+            effect: EffectKind::Silhouette,
+            ..State::default()
+        };
+        let found = find("эффект", &state);
+        assert_eq!(
+            names(&found),
+            [
+                "# Визуализатор",
+                "Следующий эффект",
+                "Предыдущий эффект",
+                "Эквалайзер",
+                "Силуэт",
+                "Осциллограф"
+            ]
+        );
+        let now: Vec<Cmd> = found
+            .iter()
+            .filter_map(|f| match f {
+                Found::Command(e) if e.now => Some(e.cmd),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(now, [Cmd::Effect(EffectKind::Silhouette)]);
+        // Название группы тоже ищется: «визуал» показывает всю группу.
+        assert_eq!(find("визуал", &state), found);
+    }
+
+    #[test]
+    fn groups_go_in_the_order_of_the_brief() {
+        let names: Vec<&str> = Group::ALL.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "Воспроизведение",
+                "Музыка",
+                "Окно",
+                "Визуализатор",
+                "Глобальные сочетания",
+                "Аккаунт"
+            ]
+        );
     }
 
     #[test]
