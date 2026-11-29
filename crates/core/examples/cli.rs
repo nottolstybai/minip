@@ -5,12 +5,17 @@
 //! cargo run -p minip-core --example cli -- search кино группа крови
 //! cargo run -p minip-core --example cli -- url <track_id>
 //! cargo run -p minip-core --example cli -- wave
+//! cargo run -p minip-core --example cli -- likes          — сколько лайков, первые 10
+//! cargo run -p minip-core --example cli -- playlists      — свои плейлисты
+//! cargo run -p minip-core --example cli -- playlist <kind> — треки плейлиста
 //! cargo wrun -p minip-core --example cli -- play [--for 10] [--quiet] кино группа крови
 //!   --quiet: только звук, без спектра и вывода — эталон расхода ресурсов на сам звук.
 //! cargo run -p minip-core --example cli -- ctl [--for N] [--script "wait 5; n; vol 30"] [wave | текст]
 //!   плеер через контроллер ядра — так его водит интерфейс. Команды со stdin или из
 //!   --script: t пауза, n/p треки, +/- громкость, vol N, s перемешать, >/< ±10 с,
-//!   /текст поиск, цифра — играть результат, w волна, i что сейчас, wait N, q выход.
+//!   /текст поиск, цифра — играть результат, w волна, i что сейчас, wait N, q выход,
+//!   l лайк, d дизлайк, own свои плейлисты, liked играть «Мне нравится»,
+//!   pl N играть плейлист N. Лайк, дизлайк и волна меняют аккаунт по-настоящему.
 
 use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
@@ -72,11 +77,51 @@ fn main() -> ExitCode {
             }
             Ok(())
         }),
+        Some("likes") => api().and_then(|a| {
+            let uid = a.account()?.uid;
+            let ids = a.liked_ids(&uid)?;
+            let disliked = a.disliked_ids(&uid)?;
+            println!("лайков: {}, дизлайков: {}", ids.len(), disliked.len());
+            for t in a.tracks(&ids[..ids.len().min(10)])? {
+                print_track(&t);
+            }
+            Ok(())
+        }),
+        Some("playlists") => api().and_then(|a| {
+            let uid = a.account()?.uid;
+            for p in a.playlists(&uid)? {
+                println!(
+                    "{:>6}  {}  ({} треков){}",
+                    p.kind,
+                    p.title,
+                    p.track_count,
+                    if p.cover_uri.is_some() {
+                        ""
+                    } else {
+                        ", без обложки"
+                    }
+                );
+            }
+            Ok(())
+        }),
+        Some("playlist") => api().and_then(|a| {
+            let kind = args.get(1).and_then(|k| k.parse().ok()).ok_or_else(|| {
+                minip_core::Error::other("нужен номер плейлиста: playlist <kind>")
+            })?;
+            let uid = a.account()?.uid;
+            let tracks = a.playlist_tracks(&uid, kind)?;
+            println!("треков: {}", tracks.len());
+            for t in &tracks {
+                print_track(t);
+            }
+            Ok(())
+        }),
         Some("play") => api().and_then(|a| play(&a, &args[1..])),
         Some("ctl") => ctl::run(&args[1..]),
         _ => {
             eprintln!(
-                "команды: login, logout, me, search <текст>, url <id>, wave, play [--for N] <текст>, \
+                "команды: login, logout, me, search <текст>, url <id>, wave, likes, playlists, \
+                 playlist <kind>, play [--for N] <текст>, \
                  ctl [--for N] [--script …] [wave | текст]"
             );
             return ExitCode::from(2);
@@ -89,6 +134,22 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn print_track(t: &minip_core::model::Track) {
+    println!(
+        "{:>20}  {} — {}  [{}:{:02}]{}",
+        t.full_id(),
+        t.artists_line(),
+        t.title,
+        t.duration_ms / 60000,
+        t.duration_ms / 1000 % 60,
+        if t.available {
+            ""
+        } else {
+            "  недоступен"
+        }
+    );
 }
 
 fn api() -> Result<Api> {
@@ -383,6 +444,14 @@ mod ctl {
             ">" => Command::SeekBy(10),
             "<" => Command::SeekBy(-10),
             "w" => Command::StartWave,
+            "l" => Command::ToggleLike,
+            "d" => Command::Dislike,
+            "own" => Command::LoadOwn,
+            "liked" => Command::PlayLiked,
+            l if l.starts_with("pl ") => match l[3..].trim().parse::<usize>() {
+                Ok(n) if n > 0 => Command::PlayPlaylist(n - 1),
+                _ => return true,
+            },
             l if l.starts_with("vol ") => match l[4..].trim().parse::<f32>() {
                 Ok(v) => Command::SetVolume(v / 100.0),
                 Err(_) => return true,
@@ -423,6 +492,8 @@ mod ctl {
                 match c.queue().source() {
                     Some(controller::Source::Wave) => " · Моя волна".to_string(),
                     Some(controller::Source::Search { query }) => format!(" · поиск «{query}»"),
+                    Some(controller::Source::Liked) => " · Мне нравится".to_string(),
+                    Some(controller::Source::Playlist { title, .. }) => format!(" · {title}"),
                     None => String::new(),
                 }
             ),
@@ -465,6 +536,30 @@ mod ctl {
         }
         if changed.intersects(Changes::PLAYBACK | Changes::QUEUE) {
             status(c);
+        }
+        if changed.contains(Changes::LIKES) {
+            let heart = c.current().map_or("", |t| {
+                if c.is_liked(t) {
+                    ", текущий — ♥"
+                } else if c.is_disliked(t) {
+                    ", текущий — дизлайк"
+                } else {
+                    ""
+                }
+            });
+            println!("лайков: {}{heart}", c.liked_count());
+        }
+        if changed.contains(Changes::OWN) {
+            let own = c.own();
+            if own.loading {
+                println!("плейлисты грузятся…");
+            } else if own.failed {
+                println!("плейлисты не загрузились");
+            } else {
+                for (i, p) in own.playlists.iter().enumerate() {
+                    println!("  pl {}. {} ({} треков)", i + 1, p.title, p.track_count);
+                }
+            }
         }
         if changed.contains(Changes::VOLUME) {
             println!("громкость {:.0}%", c.volume() * 100.0);

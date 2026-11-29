@@ -105,6 +105,103 @@ pub struct Account {
     pub has_plus: bool,
 }
 
+/// Плейлист пользователя.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playlist {
+    /// Номер плейлиста у владельца: по нему просят треки.
+    pub kind: u64,
+    pub title: String,
+    pub track_count: u32,
+    /// Шаблон адреса обложки с `%%` вместо размера, как у трека.
+    pub cover_uri: Option<String>,
+}
+
+impl Playlist {
+    pub(crate) fn from_json(v: &Value) -> Option<Self> {
+        let kind = v.get("kind")?.as_u64()?;
+        // Обложка своего плейлиста — картинка (`uri`), собранного из треков — мозаика
+        // (`itemsUri`); у пустого её нет, тогда берём картинку для ссылок.
+        let cover_uri = v
+            .pointer("/cover/uri")
+            .or_else(|| v.pointer("/cover/itemsUri/0"))
+            .or_else(|| v.get("ogImage"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from);
+        Some(Self {
+            kind,
+            title: tidy(v.get("title").and_then(Value::as_str).unwrap_or_default()),
+            track_count: v.get("trackCount").and_then(Value::as_u64).unwrap_or(0) as u32,
+            cover_uri,
+        })
+    }
+}
+
+/// Отзыв «Моей волне» о треке. `track_id` — полный id («трек:альбом»),
+/// `played` — сколько секунд трека прозвучало.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaveEvent {
+    /// Трек заиграл.
+    Started {
+        track_id: String,
+    },
+    /// Доиграл до конца.
+    Finished {
+        track_id: String,
+        played: f64,
+    },
+    /// Пропущен раньше конца.
+    Skipped {
+        track_id: String,
+        played: f64,
+    },
+    Liked {
+        track_id: String,
+    },
+    Unliked {
+        track_id: String,
+    },
+    Disliked {
+        track_id: String,
+        played: f64,
+    },
+}
+
+impl WaveEvent {
+    /// Тип события, как его называет сервер.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            WaveEvent::Started { .. } => "trackStarted",
+            WaveEvent::Finished { .. } => "trackFinished",
+            WaveEvent::Skipped { .. } => "skip",
+            WaveEvent::Liked { .. } => "like",
+            WaveEvent::Unliked { .. } => "unlike",
+            WaveEvent::Disliked { .. } => "dislike",
+        }
+    }
+
+    pub fn track_id(&self) -> &str {
+        match self {
+            WaveEvent::Started { track_id }
+            | WaveEvent::Finished { track_id, .. }
+            | WaveEvent::Skipped { track_id, .. }
+            | WaveEvent::Liked { track_id }
+            | WaveEvent::Unliked { track_id }
+            | WaveEvent::Disliked { track_id, .. } => track_id,
+        }
+    }
+
+    /// Сколько секунд прозвучало — для событий, где сервер этого ждёт.
+    pub fn played(&self) -> Option<f64> {
+        match self {
+            WaveEvent::Finished { played, .. }
+            | WaveEvent::Skipped { played, .. }
+            | WaveEvent::Disliked { played, .. } => Some(*played),
+            _ => None,
+        }
+    }
+}
+
 /// Прямая ссылка на аудио.
 #[derive(Debug, Clone)]
 pub struct StreamInfo {

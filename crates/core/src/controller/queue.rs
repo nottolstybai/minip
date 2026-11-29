@@ -15,6 +15,10 @@ pub enum Source {
     Wave,
     /// Результаты поиска по этому запросу.
     Search { query: String },
+    /// «Мне нравится».
+    Liked,
+    /// Свой плейлист: номер у владельца и название для подписи.
+    Playlist { kind: u64, title: String },
 }
 
 #[derive(Debug, Default)]

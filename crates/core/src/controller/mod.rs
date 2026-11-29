@@ -10,6 +10,7 @@
 //! [`Changes`] говорит, что изменилось: интерфейс перерисовывает только это.
 //! Позиция трека в изменения не входит — интерфейс читает её сам с нужной частотой.
 
+mod collection;
 mod device;
 mod input;
 mod login;
@@ -18,6 +19,7 @@ mod queue;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,11 +28,11 @@ use crate::audio::{Player, SampleRing, Start};
 use crate::auth::DeviceCode;
 use crate::config::SavedToken;
 use crate::cover::Cover;
-use crate::model::{Account, Track};
+use crate::model::{Account, Playlist, Track};
 use crate::{Error, ErrorKind, Result};
 
 pub use device::{Audio, ConfigStore, Store};
-pub use input::{Changes, Command, Done, Effects, Input, Job, Signal, Ticket, Timer};
+pub use input::{Changes, Command, Done, Effects, Input, Job, Rating, Signal, Ticket, Timer};
 pub use queue::{Queue, Rng, Source, seed};
 
 /// «Назад» в первые секунды трека — на прошлый трек, дальше — в начало текущего.
@@ -88,6 +90,16 @@ pub struct Search {
     pub results: Vec<Track>,
 }
 
+/// Свои плейлисты.
+#[derive(Debug, Default)]
+pub struct Own {
+    pub playlists: Vec<Playlist>,
+    /// Список запрошен, ответа ещё нет.
+    pub loading: bool,
+    /// Последняя загрузка не удалась.
+    pub failed: bool,
+}
+
 /// С чем запустить контроллер.
 pub struct Boot {
     pub token: Option<SavedToken>,
@@ -112,6 +124,28 @@ struct Wave {
     session: String,
     /// Следующий пакет уже запрошен.
     fetching: bool,
+    /// С какого трека очереди начинается каждый пакет и его id: отзыв о треке
+    /// уходит с id его пакета. Волна не перемешивается, место в порядке игры и
+    /// номер трека совпадают.
+    batches: Vec<(usize, String)>,
+}
+
+impl Wave {
+    fn new(session: String, batch: String) -> Self {
+        Self {
+            session,
+            fetching: false,
+            batches: vec![(0, batch)],
+        }
+    }
+
+    fn batch_of(&self, pos: usize) -> &str {
+        self.batches
+            .iter()
+            .rev()
+            .find(|(from, _)| *from <= pos)
+            .map_or("", |(_, b)| b)
+    }
 }
 
 pub struct Controller<A: Audio = Player> {
@@ -150,6 +184,17 @@ pub struct Controller<A: Audio = Player> {
 
     search: Search,
     search_seq: u64,
+
+    /// Id лайкнутых и дизлайкнутых треков (без альбома).
+    liked: HashSet<String>,
+    disliked: HashSet<String>,
+    /// Номер отметки: растёт с каждым лайком и дизлайком.
+    rate_seq: u64,
+    own: Own,
+    own_seq: u64,
+    /// Номер запроса «Мне нравится» или плейлиста: ответ на старый не играет,
+    /// если с тех пор запустили что-то другое.
+    play_seq: u64,
 
     volume: f32,
     shuffle: bool,
@@ -192,6 +237,12 @@ impl<A: Audio> Controller<A> {
             wave_seq: 0,
             search: Search::default(),
             search_seq: 0,
+            liked: HashSet::new(),
+            disliked: HashSet::new(),
+            rate_seq: 0,
+            own: Own::default(),
+            own_seq: 0,
+            play_seq: 0,
             volume: boot.volume.clamp(0.0, 1.0),
             shuffle: boot.shuffle,
             settings_seq: 0,
@@ -234,7 +285,10 @@ impl<A: Audio> Controller<A> {
             Command::Play if matches!(self.playback, Paused | Idle) => self.toggle(),
             Command::Pause if self.playback == Playing => self.toggle(),
             Command::Play | Command::Pause => {}
-            Command::Next if self.queue.pos().is_some() => self.advance(),
+            Command::Next if self.queue.pos().is_some() => {
+                self.wave_skipped();
+                self.advance();
+            }
             Command::Next => {}
             Command::Prev => self.prev(),
             Command::SeekTo(at) => self.seek(at),
@@ -249,6 +303,11 @@ impl<A: Audio> Controller<A> {
                 self.run_search();
             }
             Command::PlayResult(i) => self.play_result(i),
+            Command::ToggleLike => self.toggle_like(),
+            Command::Dislike => self.dislike(),
+            Command::LoadOwn => self.load_own(),
+            Command::PlayLiked => self.play_liked(),
+            Command::PlayPlaylist(i) => self.play_playlist(i),
             Command::Logout => self.logout(false),
             Command::RequestCode if self.api.is_none() => self.request_code(),
             Command::RequestCode => {}
@@ -266,12 +325,28 @@ impl<A: Audio> Controller<A> {
             Done::WaveMore(seq, r) => self.wave_more(seq, r),
             Done::Loaded(ticket, r) => self.loaded(ticket, r),
             Done::Cover(ticket, r) => self.cover_ready(ticket, r),
+            Done::Ratings(seq, r) => self.ratings_ready(seq, r),
+            Done::Rated {
+                seq,
+                rate,
+                track_id,
+                from,
+                result,
+            } => self.rated(seq, rate, track_id, from, result),
+            Done::Playlists(seq, r) => self.playlists_ready(seq, r),
+            Done::Collection(seq, source, r) => self.collection_ready(seq, source, r),
+            Done::WaveFeedback(Ok(())) => {}
+            // Волна без отзыва играет дальше: человеку об этом знать незачем.
+            Done::WaveFeedback(Err(e)) => self.log(e),
         }
     }
 
     fn signal(&mut self, s: Signal) {
         match s {
-            Signal::Ended(ticket) if ticket == self.ticket => self.advance(),
+            Signal::Ended(ticket) if ticket == self.ticket => {
+                self.wave_finished();
+                self.advance();
+            }
             Signal::Ended(_) => {}
             Signal::DeviceLost(seq) if seq == self.device_seq => self.device_lost(),
             Signal::DeviceLost(_) => {}
@@ -336,6 +411,25 @@ impl<A: Audio> Controller<A> {
 
     pub fn search(&self) -> &Search {
         &self.search
+    }
+
+    /// Лайкнут ли трек. Пока список лайков не пришёл — нет.
+    pub fn is_liked(&self, track: &Track) -> bool {
+        self.liked.contains(&track.id)
+    }
+
+    pub fn is_disliked(&self, track: &Track) -> bool {
+        self.disliked.contains(&track.id)
+    }
+
+    /// Сколько треков в «Мне нравится».
+    pub fn liked_count(&self) -> usize {
+        self.liked.len()
+    }
+
+    /// Свои плейлисты; список грузится по [`Command::LoadOwn`].
+    pub fn own(&self) -> &Own {
+        &self.own
     }
 
     pub fn cover(&self) -> Option<&Arc<Cover>> {
@@ -441,6 +535,14 @@ impl<A: Audio> Controller<A> {
         self.wave_starting = false;
         self.resume = None;
         self.search = Search::default();
+        // Коллекция — чужая для следующего входа; ответы на её запросы
+        // отбрасываются по api_seq и номерам ниже.
+        self.liked.clear();
+        self.disliked.clear();
+        self.rate_seq += 1;
+        self.own = Own::default();
+        self.own_seq += 1;
+        self.play_seq += 1;
         if let Some(a) = &self.audio {
             a.stop();
         }
@@ -459,7 +561,9 @@ impl<A: Audio> Controller<A> {
                 | Changes::SEARCH
                 | Changes::COVER
                 | Changes::NOTICE
-                | Changes::MEDIA_TRACK,
+                | Changes::MEDIA_TRACK
+                | Changes::LIKES
+                | Changes::OWN,
         );
         self.login.expired = expired;
         // Скрытое окно код не просит: попросит, когда его покажут.

@@ -57,6 +57,8 @@ impl<A: Audio> Controller<A> {
         if ticket != self.ticket || self.playback != Playback::Loading {
             return;
         }
+        // Тот же трек после переоткрытия устройства — не новый старт для волны.
+        let resumed = self.resume.is_some();
         let played = match &self.audio {
             Some(audio) => {
                 // После переоткрытия устройства — с того же места и в том же состоянии.
@@ -86,6 +88,9 @@ impl<A: Audio> Controller<A> {
                 self.device_retries = DEVICE_RETRIES;
                 self.set_notice(None);
                 self.mark(Changes::PLAYBACK | Changes::MEDIA_PLAYBACK);
+                if !resumed {
+                    self.wave_started_track();
+                }
             }
             Some(Err(e)) if e.kind == ErrorKind::Auth => self.fail(e),
             Some(Err(e)) => {
@@ -211,6 +216,8 @@ impl<A: Audio> Controller<A> {
         };
         self.wave_starting = true;
         self.wave_seq += 1;
+        // «Мне нравится» или плейлист, запрошенные раньше, уже не нужны.
+        self.play_seq += 1;
         self.set_notice(None);
         self.job(Job::WaveStart {
             seq: self.wave_seq,
@@ -227,10 +234,7 @@ impl<A: Audio> Controller<A> {
         self.mark(Changes::WAVE);
         match res {
             Ok(batch) => {
-                self.wave = Some(Wave {
-                    session: batch.session_id,
-                    fetching: false,
-                });
+                self.wave = Some(Wave::new(batch.session_id, batch.batch_id));
                 self.queue
                     .replace(batch.tracks, Source::Wave, 0, false, &mut self.rng);
                 self.mark(Changes::QUEUE);
@@ -271,6 +275,7 @@ impl<A: Audio> Controller<A> {
                 wave.fetching = false;
                 // Очередь уже кончилась и ждала пакет: продолжаем.
                 let waiting = self.playback == Playback::Idle && self.queue.at_end();
+                wave.batches.push((self.queue.len(), batch.batch_id));
                 self.queue.extend(batch.tracks);
                 self.mark(Changes::QUEUE);
                 if waiting {
@@ -348,6 +353,7 @@ impl<A: Audio> Controller<A> {
         self.wave = None;
         self.wave_starting = false;
         self.wave_seq += 1;
+        self.play_seq += 1;
         self.mark(Changes::QUEUE | Changes::WAVE);
         if let Some(pos) = self.queue.pos() {
             self.play_at(pos);
