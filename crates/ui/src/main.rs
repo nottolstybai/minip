@@ -21,6 +21,7 @@ mod host;
 mod icons;
 mod keys;
 mod look;
+mod notices;
 mod platform;
 #[cfg(feature = "profiler")]
 mod profile;
