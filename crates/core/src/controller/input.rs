@@ -8,8 +8,10 @@ use crate::audio::{Loaded, Player};
 use crate::auth::{self, DeviceCode, Poll};
 use crate::cover::{self, Cover};
 use crate::media::MediaEvent;
-use crate::model::{Account, Track};
+use crate::model::{Account, Playlist, Track, WaveEvent};
 use crate::{Error, Result};
+
+use super::Source;
 
 /// Всё, что меняет контроллер. Обобщён только результат загрузки трека: настоящий
 /// трек — раскрытый декодер, в тестах его подменяет простое значение.
@@ -47,6 +49,16 @@ pub enum Command {
     SearchNow,
     /// Играть результат поиска с этим номером; очередь — все результаты.
     PlayResult(usize),
+    /// Лайк текущему треку или снять его.
+    ToggleLike,
+    /// Дизлайк текущему треку и играть следующий.
+    Dislike,
+    /// Загрузить список своих плейлистов.
+    LoadOwn,
+    /// Играть «Мне нравится».
+    PlayLiked,
+    /// Играть плейлист с этим номером в `own().playlists`.
+    PlayPlaylist(usize),
     Logout,
     /// Новый код входа (после неудачи — кнопка «Повторить»).
     RequestCode,
@@ -83,6 +95,31 @@ pub enum Done<T = Loaded> {
     WaveMore(u64, Result<WaveBatch>),
     Loaded(Ticket, Result<T>),
     Cover(Ticket, Result<Arc<Cover>>),
+    /// Лайкнутые и дизлайкнутые треки (полные id).
+    Ratings(u64, Result<(Vec<String>, Vec<String>)>),
+    /// Сервер ответил на лайк или дизлайк. `rate` — номер отметки: откатывать
+    /// неудачу можно, только если после неё трек не отмечали снова.
+    Rated {
+        seq: u64,
+        rate: u64,
+        track_id: String,
+        /// Что было до отметки: к этому откатить, если не вышло.
+        from: Rating,
+        result: Result<()>,
+    },
+    Playlists(u64, Result<Vec<Playlist>>),
+    /// Треки «Мне нравится» или плейлиста — новая очередь.
+    Collection(u64, Source, Result<Vec<Track>>),
+    /// Отзыв волне ушёл (или нет — тогда только в лог).
+    WaveFeedback(Result<()>),
+}
+
+/// Отметка трека.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rating {
+    None,
+    Liked,
+    Disliked,
 }
 
 /// Сообщения из потоков звука. Хост передаёт их контроллеру как есть.
@@ -149,6 +186,67 @@ pub enum Job {
         ticket: Ticket,
         url: String,
     },
+    /// Лайкнутые и дизлайкнутые id.
+    Ratings {
+        seq: u64,
+        api: Api,
+        uid: String,
+    },
+    /// Поменять отметку трека с `from` на `to` (лайк, дизлайк или ничего).
+    Rate {
+        seq: u64,
+        rate: u64,
+        api: Api,
+        uid: String,
+        track: Track,
+        from: Rating,
+        to: Rating,
+    },
+    Playlists {
+        seq: u64,
+        api: Api,
+        uid: String,
+    },
+    /// Треки «Мне нравится»: id лайков, потом сами треки.
+    Liked {
+        seq: u64,
+        api: Api,
+        uid: String,
+    },
+    /// Треки плейлиста; название — для подписи источника очереди.
+    Playlist {
+        seq: u64,
+        api: Api,
+        uid: String,
+        kind: u64,
+        title: String,
+    },
+    WaveFeedback {
+        api: Api,
+        session: String,
+        batch: String,
+        event: WaveEvent,
+    },
+}
+
+/// Сходить на сервер, чтобы отметка трека стала `to`. Прежнюю противоположную
+/// снимаем явно: сервер может держать лайк и дизлайк одновременно.
+fn rate(api: &Api, uid: &str, track: &Track, from: Rating, to: Rating) -> Result<()> {
+    match (from, to) {
+        (Rating::Disliked, Rating::Liked) => {
+            api.dislike(uid, track, false)?;
+            api.like(uid, track, true)
+        }
+        (Rating::Liked, Rating::Disliked) => {
+            api.like(uid, track, false)?;
+            api.dislike(uid, track, true)
+        }
+        (_, Rating::Liked) => api.like(uid, track, true),
+        (_, Rating::Disliked) => api.dislike(uid, track, true),
+        (Rating::Liked, Rating::None) => api.like(uid, track, false),
+        (Rating::Disliked, Rating::None) => api.dislike(uid, track, false),
+        (Rating::None, Rating::None) => Ok(()),
+    }
 }
 
 impl Job {
@@ -175,6 +273,49 @@ impl Job {
                 api.stream(&track_id).and_then(|s| Player::load(&s.url)),
             ),
             Job::Cover { ticket, url } => Done::Cover(ticket, cover::load(&url).map(Arc::new)),
+            Job::Ratings { seq, api, uid } => Done::Ratings(
+                seq,
+                api.liked_ids(&uid)
+                    .and_then(|l| Ok((l, api.disliked_ids(&uid)?))),
+            ),
+            Job::Rate {
+                seq,
+                rate: r,
+                api,
+                uid,
+                track,
+                from,
+                to,
+            } => Done::Rated {
+                seq,
+                rate: r,
+                result: rate(&api, &uid, &track, from, to),
+                track_id: track.id,
+                from,
+            },
+            Job::Playlists { seq, api, uid } => Done::Playlists(seq, api.playlists(&uid)),
+            Job::Liked { seq, api, uid } => Done::Collection(
+                seq,
+                Source::Liked,
+                api.liked_ids(&uid).and_then(|ids| api.tracks(&ids)),
+            ),
+            Job::Playlist {
+                seq,
+                api,
+                uid,
+                kind,
+                title,
+            } => Done::Collection(
+                seq,
+                Source::Playlist { kind, title },
+                api.playlist_tracks(&uid, kind),
+            ),
+            Job::WaveFeedback {
+                api,
+                session,
+                batch,
+                event,
+            } => Done::WaveFeedback(api.wave_feedback(&session, &batch, &event)),
         }
     }
 }
@@ -208,7 +349,11 @@ impl Changes {
     pub const MEDIA_TRACK: Self = Self(1 << 13);
     /// В медиапанели — играет или пауза, и с какого места.
     pub const MEDIA_PLAYBACK: Self = Self(1 << 14);
-    pub const ALL: Self = Self((1 << 15) - 1);
+    /// Изменился набор лайков (и дизлайков) или лайк текущего трека.
+    pub const LIKES: Self = Self(1 << 15);
+    /// Список своих плейлистов загружен, грузится или не загрузился.
+    pub const OWN: Self = Self(1 << 16);
+    pub const ALL: Self = Self((1 << 17) - 1);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

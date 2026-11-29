@@ -1,4 +1,5 @@
-//! Клиент API Яндекс Музыки: аккаунт, поиск, ссылка на аудио, «Моя волна».
+//! Клиент API Яндекс Музыки: аккаунт, поиск, ссылка на аудио, «Моя волна»,
+//! коллекция (лайки, дизлайки, плейлисты; см. `docs/yandex-api-collection.md`).
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +11,7 @@ use sha2::Sha256;
 
 use crate::error::short;
 use crate::http::{self, ANDROID_CLIENT, API_BASE, DESKTOP_CLIENT, MP3_SALT, SIGN_KEY, agent};
-use crate::model::{Account, StreamInfo, Track, id_of};
+use crate::model::{Account, Playlist, StreamInfo, Track, WaveEvent, id_of};
 use crate::{Error, ErrorKind, Result};
 
 /// Станция «Моей волны».
@@ -103,6 +104,20 @@ impl Api {
             req = req.header("Authorization", a);
         }
         let mut resp = req.send_json(body)?;
+        let status = resp.status().as_u16();
+        result(status, &resp.body_mut().read_to_string()?)
+    }
+
+    /// POST с телом-формой: так устроены методы коллекции (лайки, треки по id).
+    fn post_form(&self, path: &str, form: &[(&str, String)]) -> Result<Value> {
+        let url = format!("{API_BASE}{path}");
+        let mut req = agent()
+            .post(&url)
+            .header("X-Yandex-Music-Client", ANDROID_CLIENT);
+        if let Some(a) = self.auth(&url) {
+            req = req.header("Authorization", a);
+        }
+        let mut resp = req.send_form(form.iter().map(|(k, v)| (*k, v.as_str())))?;
         let status = resp.status().as_u16();
         result(status, &resp.body_mut().read_to_string()?)
     }
@@ -281,6 +296,247 @@ impl Api {
         )?;
         parse_batch(&v, session_id.to_string())
     }
+
+    // ——— Коллекция ———
+
+    /// Полные идентификаторы («трек:альбом») лайкнутых треков, от новых к старым.
+    pub fn liked_ids(&self, uid: &str) -> Result<Vec<String>> {
+        parse_library(&self.get(&format!("/users/{uid}/likes/tracks"), &[])?)
+    }
+
+    /// То же для дизлайков.
+    pub fn disliked_ids(&self, uid: &str) -> Result<Vec<String>> {
+        parse_library(&self.get(&format!("/users/{uid}/dislikes/tracks"), &[])?)
+    }
+
+    /// Треки по идентификаторам (`id` или `id:альбом`), в том же порядке. Большой
+    /// список запрашивается пачками по [`TRACKS_PER_REQUEST`]. Чего сервер не вернул,
+    /// того в ответе нет.
+    pub fn tracks(&self, ids: &[String]) -> Result<Vec<Track>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(TRACKS_PER_REQUEST) {
+            let v = self.post_form("/tracks", &tracks_form(chunk))?;
+            out.extend(in_order(chunk, parse_tracks(&v)?));
+        }
+        Ok(out)
+    }
+
+    /// Поставить (`on = true`) или снять лайк.
+    pub fn like(&self, uid: &str, track: &Track, on: bool) -> Result<()> {
+        let (path, form) = rate_request(uid, "likes", track, on);
+        parse_revision(&self.post_form(&path, &form)?)
+    }
+
+    /// Поставить или снять дизлайк.
+    pub fn dislike(&self, uid: &str, track: &Track, on: bool) -> Result<()> {
+        let (path, form) = rate_request(uid, "dislikes", track, on);
+        parse_revision(&self.post_form(&path, &form)?)
+    }
+
+    /// Плейлисты пользователя.
+    pub fn playlists(&self, uid: &str) -> Result<Vec<Playlist>> {
+        parse_playlists(&self.get(&format!("/users/{uid}/playlists/list"), &[])?)
+    }
+
+    /// Треки плейлиста по порядку. Если сервер отдал часть треков без описания
+    /// (только id), они дозапрашиваются через [`Self::tracks`].
+    pub fn playlist_tracks(&self, uid: &str, kind: u64) -> Result<Vec<Track>> {
+        let v = self.get(
+            &format!("/users/{uid}/playlists/{kind}"),
+            &[("rich-tracks", "true")],
+        )?;
+        let entries = parse_playlist(&v)?;
+        let missing: Vec<String> = entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Bare(id) => Some(id.clone()),
+                Entry::Full(_) => None,
+            })
+            .collect();
+        let fetched = if missing.is_empty() {
+            Vec::new()
+        } else {
+            self.tracks(&missing)?
+        };
+        Ok(fill_playlist(entries, fetched))
+    }
+
+    /// Отзыв волне о треке: начал играть, доиграл, пропущен, лайк, дизлайк.
+    /// Время события ставится здесь, в момент отправки.
+    pub fn wave_feedback(&self, session_id: &str, batch_id: &str, event: &WaveEvent) -> Result<()> {
+        self.post_desktop(
+            &format!("/rotor/session/{session_id}/feedback"),
+            &feedback_body(batch_id, event, &iso_now()),
+        )?;
+        Ok(())
+    }
+}
+
+/// Сколько треков просить за раз в [`Api::tracks`]. Сторонние клиенты шлют и тысячи,
+/// но адрес и тело тогда растут до сотен килобайт; пачки надёжнее.
+pub const TRACKS_PER_REQUEST: usize = 250;
+
+/// `id` из «id:альбом».
+fn plain_id(full: &str) -> &str {
+    full.split(':').next().unwrap_or(full)
+}
+
+/// Тело запроса `/tracks`: id через запятую.
+fn tracks_form(ids: &[String]) -> Vec<(&'static str, String)> {
+    vec![
+        ("track-ids", ids.join(",")),
+        ("with-positions", "false".into()),
+    ]
+}
+
+/// Адрес и тело лайка или дизлайка. `what` — `likes` или `dislikes`.
+fn rate_request(
+    uid: &str,
+    what: &str,
+    track: &Track,
+    on: bool,
+) -> (String, Vec<(&'static str, String)>) {
+    let action = if on { "add-multiple" } else { "remove" };
+    (
+        format!("/users/{uid}/{what}/tracks/{action}"),
+        vec![("track-ids", track.full_id())],
+    )
+}
+
+/// Лайки и дизлайки: `{"library": {"tracks": [{"id", "albumId", "timestamp"}]}}`.
+fn parse_library(v: &Value) -> Result<Vec<String>> {
+    let tracks = v
+        .pointer("/library/tracks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::server("в ответе нет library.tracks"))?;
+    Ok(tracks
+        .iter()
+        .filter_map(|t| {
+            let id = id_of(t.get("id")?)?;
+            Some(match t.get("albumId").and_then(id_of) {
+                Some(album) => format!("{id}:{album}"),
+                None => id,
+            })
+        })
+        .collect())
+}
+
+/// Ответ `/tracks`: просто массив треков.
+fn parse_tracks(v: &Value) -> Result<Vec<Track>> {
+    let a = v
+        .as_array()
+        .ok_or_else(|| Error::server("в ответе нет списка треков"))?;
+    Ok(a.iter().filter_map(Track::from_json).collect())
+}
+
+/// Треки в порядке запроса: сервер свой порядок не обещает.
+fn in_order(ids: &[String], tracks: Vec<Track>) -> Vec<Track> {
+    let mut by_id: std::collections::HashMap<String, Track> =
+        tracks.into_iter().map(|t| (t.id.clone(), t)).collect();
+    ids.iter()
+        .filter_map(|id| by_id.remove(plain_id(id)))
+        .collect()
+}
+
+/// Лайк и дизлайк отвечают новой ревизией библиотеки: `{"revision": 123}`.
+fn parse_revision(v: &Value) -> Result<()> {
+    match v.get("revision") {
+        Some(_) => Ok(()),
+        None => Err(Error::server("сервер не подтвердил изменение")),
+    }
+}
+
+fn parse_playlists(v: &Value) -> Result<Vec<Playlist>> {
+    let a = v
+        .as_array()
+        .ok_or_else(|| Error::server("в ответе нет списка плейлистов"))?;
+    Ok(a.iter().filter_map(Playlist::from_json).collect())
+}
+
+/// Строка плейлиста: трек целиком или только его id.
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Full(Track),
+    Bare(String),
+}
+
+/// Плейлист: `{"tracks": [{"id", "albumId"?, "track": {…}?}]}`.
+fn parse_playlist(v: &Value) -> Result<Vec<Entry>> {
+    let a = v
+        .get("tracks")
+        .and_then(Value::as_array)
+        .ok_or_else(|| Error::server("в ответе нет треков плейлиста"))?;
+    Ok(a.iter()
+        .filter_map(|it| match it.get("track").and_then(Track::from_json) {
+            Some(t) => Some(Entry::Full(t)),
+            None => {
+                let id = id_of(it.get("id")?)?;
+                Some(Entry::Bare(match it.get("albumId").and_then(id_of) {
+                    Some(album) => format!("{id}:{album}"),
+                    None => id,
+                }))
+            }
+        })
+        .collect())
+}
+
+/// Подставить дозапрошенные треки на места строк без описания.
+fn fill_playlist(entries: Vec<Entry>, fetched: Vec<Track>) -> Vec<Track> {
+    let mut by_id: std::collections::HashMap<String, Track> =
+        fetched.into_iter().map(|t| (t.id.clone(), t)).collect();
+    entries
+        .into_iter()
+        .filter_map(|e| match e {
+            Entry::Full(t) => Some(t),
+            Entry::Bare(id) => by_id.remove(plain_id(&id)),
+        })
+        .collect()
+}
+
+/// Тело отзыва волне.
+fn feedback_body(batch_id: &str, event: &WaveEvent, timestamp: &str) -> Value {
+    let mut ev = json!({
+        "type": event.kind(),
+        "timestamp": timestamp,
+        "trackId": event.track_id(),
+    });
+    if let Some(played) = event.played() {
+        ev["totalPlayedSeconds"] = json!(played);
+    }
+    let mut body = json!({ "event": ev });
+    if !batch_id.is_empty() {
+        body["batchId"] = json!(batch_id);
+    }
+    body
+}
+
+fn iso_now() -> String {
+    let d = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    iso(d.as_secs(), d.subsec_millis())
+}
+
+/// Время UTC в ISO 8601 с миллисекундами: `2024-01-01T12:00:00.000Z`.
+fn iso(secs: u64, millis: u32) -> String {
+    let days = (secs / 86_400) as i64;
+    let rest = secs % 86_400;
+    // Дата из числа дней (алгоритм Говарда Хиннанта, civil_from_days).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        rest / 3600,
+        rest / 60 % 60,
+        rest % 60
+    )
 }
 
 fn parse_batch(v: &Value, session_id: String) -> Result<WaveBatch> {
@@ -366,6 +622,7 @@ fn xml_tag<'a>(xml: &'a str, name: &str) -> Result<&'a str> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::ErrorKind;
 
     #[test]
@@ -387,6 +644,176 @@ mod tests {
             serde_json::json!({"a": 1})
         );
     }
+    fn res(text: &str) -> serde_json::Value {
+        super::result(200, text).unwrap()
+    }
+
+    fn track(id: &str, album: &str) -> Track {
+        Track {
+            id: id.into(),
+            album_id: Some(album.into()),
+            title: "Песня".into(),
+            version: None,
+            artists: vec![],
+            cover_uri: None,
+            duration_ms: 1000,
+            available: true,
+        }
+    }
+
+    #[test]
+    fn likes_come_as_full_ids_newest_first() {
+        // Сокращённый ответ /users/{uid}/likes/tracks; dislikes устроен так же.
+        let text = r#"{"invocationInfo":{"req-id":"x"},"result":{"library":{
+            "uid":1234567,"revision":224,"playlistUuid":"lk.00000000-0000",
+            "tracks":[
+                {"albumId":"36202297","id":"72541592","timestamp":"2026-06-24T08:58:03+00:00"},
+                {"albumId":34487719,"id":134116337,"timestamp":"2026-06-24T08:57:50+00:00"},
+                {"id":"77682198","timestamp":"2020-01-01T00:00:00+00:00"}
+            ]}}}"#;
+        assert_eq!(
+            parse_library(&res(text)).unwrap(),
+            ["72541592:36202297", "134116337:34487719", "77682198"]
+        );
+        assert!(parse_library(&res(r#"{"result":{}}"#)).is_err());
+    }
+
+    #[test]
+    fn tracks_are_asked_by_comma_list_and_returned_in_request_order() {
+        let ids = vec!["2:20".to_string(), "1:10".to_string(), "3".to_string()];
+        assert_eq!(
+            tracks_form(&ids),
+            [
+                ("track-ids", "2:20,1:10,3".to_string()),
+                ("with-positions", "false".to_string())
+            ]
+        );
+        // Ответ /tracks — массив треков; порядок у сервера свой, одного трека нет.
+        let text = r#"{"result":[
+            {"id":"1","title":"Один","albums":[{"id":10}],"durationMs":1000,"available":true,
+             "artists":[{"name":"Группа"}]},
+            {"id":"2","title":"Два","albums":[{"id":20}],"durationMs":2000,"available":false}
+        ]}"#;
+        let got = in_order(&ids, parse_tracks(&res(text)).unwrap());
+        let order: Vec<_> = got.iter().map(|t| t.full_id()).collect();
+        assert_eq!(order, ["2:20", "1:10"]);
+        assert!(!got[0].available, "недоступный трек остаётся как есть");
+    }
+
+    #[test]
+    fn like_and_dislike_requests() {
+        let t = track("72541592", "36202297");
+        assert_eq!(
+            rate_request("42", "likes", &t, true),
+            (
+                "/users/42/likes/tracks/add-multiple".to_string(),
+                vec![("track-ids", "72541592:36202297".to_string())]
+            )
+        );
+        assert_eq!(
+            rate_request("42", "dislikes", &t, false).0,
+            "/users/42/dislikes/tracks/remove"
+        );
+        assert!(parse_revision(&res(r#"{"result":{"revision":225}}"#)).is_ok());
+        assert!(parse_revision(&res(r#"{"result":"ok"}"#)).is_err());
+    }
+
+    #[test]
+    fn playlists_with_picture_mosaic_and_no_cover() {
+        let text = r#"{"result":[
+            {"kind":1001,"title":"Вечер","trackCount":3,"uid":1234567,
+             "cover":{"type":"mosaic","custom":false,"itemsUri":["avatars.example/a/%%","avatars.example/b/%%"]},
+             "ogImage":"avatars.example/og/%%"},
+            {"kind":1002,"title":"Своя  обложка","trackCount":5,
+             "cover":{"type":"pic","uri":"avatars.example/pic/%%","custom":true}},
+            {"kind":1000,"title":"Пустой","trackCount":0,"cover":{"error":"cover doesn't exist"},"ogImage":""}
+        ]}"#;
+        let got = parse_playlists(&res(text)).unwrap();
+        assert_eq!(
+            got,
+            [
+                Playlist {
+                    kind: 1001,
+                    title: "Вечер".into(),
+                    track_count: 3,
+                    cover_uri: Some("avatars.example/a/%%".into())
+                },
+                Playlist {
+                    kind: 1002,
+                    title: "Своя обложка".into(),
+                    track_count: 5,
+                    cover_uri: Some("avatars.example/pic/%%".into())
+                },
+                Playlist {
+                    kind: 1000,
+                    title: "Пустой".into(),
+                    track_count: 0,
+                    cover_uri: None
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_playlist_keeps_order_and_fills_bare_rows() {
+        // Ответ /users/{uid}/playlists/{kind}: строки с треком целиком и без.
+        let text = r#"{"result":{"kind":102,"title":"Распознано","trackCount":3,
+            "pager":{"page":0,"perPage":3,"total":3},
+            "tracks":[
+                {"id":27395628,"originalIndex":0,"timestamp":"2020-01-01T00:00:00+00:00",
+                 "track":{"id":"27395628","title":"Only You","albums":[{"id":3280462}],"available":true}},
+                {"id":5,"albumId":50,"originalIndex":1},
+                {"id":"77682198","originalIndex":2,
+                 "track":{"id":"77682198","title":"Goyo","albums":[],"available":false,"durationMs":null}}
+            ]}}"#;
+        let entries = parse_playlist(&res(text)).unwrap();
+        assert_eq!(entries[1], Entry::Bare("5:50".into()));
+        let got = fill_playlist(entries, vec![track("5", "50")]);
+        let ids: Vec<_> = got.iter().map(|t| t.full_id()).collect();
+        assert_eq!(ids, ["27395628:3280462", "5:50", "77682198"]);
+        assert!(!got[2].available);
+    }
+
+    #[test]
+    fn wave_feedback_body() {
+        let ev = WaveEvent::Skipped {
+            track_id: "1:10".into(),
+            played: 12.5,
+        };
+        assert_eq!(
+            feedback_body("b.1", &ev, "2024-01-01T12:00:00.000Z"),
+            serde_json::json!({
+                "event": {
+                    "type": "skip",
+                    "timestamp": "2024-01-01T12:00:00.000Z",
+                    "trackId": "1:10",
+                    "totalPlayedSeconds": 12.5
+                },
+                "batchId": "b.1"
+            })
+        );
+        let started = feedback_body(
+            "",
+            &WaveEvent::Started {
+                track_id: "1:10".into(),
+            },
+            "t",
+        );
+        assert_eq!(
+            started,
+            serde_json::json!({"event": {"type": "trackStarted", "timestamp": "t", "trackId": "1:10"}})
+        );
+        // Отзыв подтверждается простым "ok": разбор — обычный `result`.
+        assert_eq!(res(r#"{"result":"ok"}"#), serde_json::json!("ok"));
+    }
+
+    #[test]
+    fn iso_time() {
+        assert_eq!(iso(0, 0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso(1_700_000_000, 42), "2023-11-14T22:13:20.042Z");
+        assert_eq!(iso(951_782_400, 0), "2000-02-29T00:00:00.000Z");
+    }
+
     #[test]
     fn mp3_url_is_signed_like_the_official_client() {
         let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?><download-info><host>s123.storage.yandex.net</host>\

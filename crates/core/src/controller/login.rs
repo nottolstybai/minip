@@ -141,10 +141,24 @@ impl<A: Audio> Controller<A> {
             Ok(account) => {
                 self.account = Some(account);
                 self.mark(Changes::ACCOUNT);
+                // uid известен только теперь: лайки (для сердца у трека) и плейлисты,
+                // если их уже просили.
+                self.fetch_ratings();
+                if self.own.loading {
+                    self.fetch_own();
+                }
             }
             Err(e) if e.kind == ErrorKind::Auth => self.fail(e),
             // Без имени и Плюса плеер работает дальше: только в лог.
-            Err(e) => self.log(e),
+            Err(e) => {
+                self.log(e);
+                // Плейлисты ждали uid — не дождутся.
+                if self.own.loading {
+                    self.own.loading = false;
+                    self.own.failed = true;
+                    self.mark(Changes::OWN);
+                }
+            }
         }
     }
 }

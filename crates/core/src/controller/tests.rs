@@ -11,6 +11,7 @@ use super::*;
 use crate::api::WaveBatch;
 use crate::auth::Poll;
 use crate::media::MediaEvent;
+use crate::model::WaveEvent;
 
 // ——— Подставки ———
 
@@ -311,6 +312,82 @@ impl Rig {
 
     fn playing(&self) -> Option<String> {
         self.c.current().map(|t| t.id.clone())
+    }
+
+    /// Ответить на запрос аккаунта: теперь известен uid.
+    fn account(&mut self) {
+        let seq = self.job(|j| match j {
+            Job::Account { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        self.done(Done::Account(seq, Ok(me())));
+    }
+
+    /// Вошли, аккаунт пришёл, лайки и дизлайки — эти.
+    fn signed(liked: &[&str], disliked: &[&str]) -> Self {
+        let mut rig = Self::new();
+        rig.account();
+        let seq = rig.job(|j| match j {
+            Job::Ratings { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        let full = |ids: &[&str]| ids.iter().map(|id| format!("{id}:a{id}")).collect();
+        rig.done(Done::Ratings(seq, Ok((full(liked), full(disliked)))));
+        rig
+    }
+
+    /// Отзывы волне из последней выдачи: (пакет, событие).
+    fn feedback(&self) -> Vec<(String, WaveEvent)> {
+        self.fx
+            .jobs
+            .iter()
+            .filter_map(|j| match j {
+                Job::WaveFeedback { batch, event, .. } => Some((batch.clone(), event.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn rate_job(&self) -> (u64, u64, Rating, Rating) {
+        self.job(|j| match j {
+            Job::Rate {
+                seq,
+                rate,
+                from,
+                to,
+                ..
+            } => Some((*seq, *rate, *from, *to)),
+            _ => None,
+        })
+    }
+
+    fn order(&self) -> Vec<String> {
+        self.c.queue().in_order().map(|t| t.id.clone()).collect()
+    }
+
+    fn collection_seq(&self) -> u64 {
+        self.job(|j| match j {
+            Job::Liked { seq, .. } | Job::Playlist { seq, .. } => Some(*seq),
+            _ => None,
+        })
+    }
+}
+
+fn me() -> Account {
+    Account {
+        uid: "u1".into(),
+        login: "me".into(),
+        name: "Я".into(),
+        has_plus: true,
+    }
+}
+
+fn playlist(kind: u64, title: &str) -> Playlist {
+    Playlist {
+        kind,
+        title: title.into(),
+        track_count: 3,
+        cover_uri: None,
     }
 }
 
@@ -927,6 +1004,408 @@ fn a_hidden_window_turns_the_spectrum_off() {
     rig.cmd(Command::SetVisible(false));
     rig.cmd(Command::SetVisible(true));
     assert_eq!(rig.calls(), [Call::Analysis(false), Call::Analysis(true)]);
+}
+
+// ——— Коллекция ———
+
+#[test]
+fn the_account_brings_likes_and_an_old_login_does_not() {
+    let rig = Rig::signed(&["1", "2"], &["3"]);
+    assert!(rig.changed(Changes::LIKES));
+    assert_eq!(rig.c.liked_count(), 2);
+    assert!(rig.c.is_liked(&track("1")));
+    assert!(!rig.c.is_liked(&track("3")));
+    assert!(rig.c.is_disliked(&track("3")));
+
+    // Ответ на запрос прошлого входа не трогает новый.
+    let mut rig = Rig::new();
+    rig.account();
+    let old = rig.job(|j| match j {
+        Job::Ratings { seq, uid, .. } if uid == "u1" => Some(*seq),
+        _ => None,
+    });
+    rig.cmd(Command::Logout);
+    rig.done(Done::Code(1, Ok(code())));
+    rig.done(Done::Polled(1, Poll::Done(token())));
+    assert!(rig.c.signed_in());
+    rig.done(Done::Ratings(old, Ok((vec!["1:a1".into()], vec![]))));
+    assert_eq!(rig.c.liked_count(), 0);
+    assert!(!rig.changed(Changes::LIKES));
+}
+
+#[test]
+fn a_like_shows_at_once_and_a_failure_rolls_it_back() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.find("x", &["1", "2"]);
+    rig.cmd(Command::PlayResult(0));
+    rig.load();
+    rig.cmd(Command::ToggleLike);
+    assert!(
+        rig.c.is_liked(&track("1")),
+        "сердце — сразу, не дожидаясь сервера"
+    );
+    assert!(rig.changed(Changes::LIKES));
+    assert_eq!(rig.c.liked_count(), 1);
+    assert!(rig.feedback().is_empty(), "не волна — отзывов нет");
+    let (seq, rate, from, to) = rig.rate_job();
+    assert_eq!((from, to), (Rating::None, Rating::Liked));
+    rig.done(Done::Rated {
+        seq,
+        rate,
+        track_id: "1".into(),
+        from,
+        result: Err(Error::server("нет")),
+    });
+    assert!(!rig.c.is_liked(&track("1")), "не вышло — как было");
+    assert!(rig.changed(Changes::LIKES));
+    assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Server)));
+
+    rig.cmd(Command::ToggleLike);
+    let (seq, rate, from, _) = rig.rate_job();
+    rig.done(Done::Rated {
+        seq,
+        rate,
+        track_id: "1".into(),
+        from,
+        result: Ok(()),
+    });
+    assert!(rig.c.is_liked(&track("1")));
+    rig.cmd(Command::ToggleLike);
+    assert_eq!(rig.rate_job().2, Rating::Liked, "повторно — снять лайк");
+    assert!(!rig.c.is_liked(&track("1")));
+}
+
+#[test]
+fn a_failed_old_like_does_not_undo_a_newer_one() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.find("x", &["1"]);
+    rig.cmd(Command::PlayResult(0));
+    rig.cmd(Command::ToggleLike);
+    let (seq, first, from, _) = rig.rate_job();
+    rig.cmd(Command::ToggleLike);
+    rig.cmd(Command::ToggleLike);
+    rig.done(Done::Rated {
+        seq,
+        rate: first,
+        track_id: "1".into(),
+        from,
+        result: Err(Error::server("нет")),
+    });
+    assert!(rig.c.is_liked(&track("1")), "последнее желание — лайк");
+
+    // После выхода ответы прежнего входа ничего не меняют.
+    rig.cmd(Command::Logout);
+    rig.done(Done::Rated {
+        seq,
+        rate: first,
+        track_id: "1".into(),
+        from,
+        result: Err(Error::server("нет")),
+    });
+    assert_eq!(rig.c.notice(), None);
+}
+
+#[test]
+fn a_like_in_the_wave_tells_the_wave() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.wave(&["1", "2"]);
+    rig.cmd(Command::ToggleLike);
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Liked {
+                track_id: "1:a1".into()
+            }
+        )]
+    );
+    rig.cmd(Command::ToggleLike);
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Unliked {
+                track_id: "1:a1".into()
+            }
+        )]
+    );
+}
+
+#[test]
+fn a_dislike_in_the_wave_drops_the_like_tells_the_wave_and_plays_the_next() {
+    let mut rig = Rig::signed(&["1"], &[]);
+    rig.wave(&["1", "2", "3"]);
+    rig.deck.position.set(secs(30));
+    rig.cmd(Command::Dislike);
+    let (_, _, from, to) = rig.rate_job();
+    assert_eq!((from, to), (Rating::Liked, Rating::Disliked));
+    assert!(!rig.c.is_liked(&track("1")));
+    assert!(rig.c.is_disliked(&track("1")));
+    assert!(rig.changed(Changes::LIKES));
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Disliked {
+                track_id: "1:a1".into(),
+                played: 30.0
+            }
+        )],
+        "только дизлайк, без «пропущен»"
+    );
+    assert_eq!(rig.playing().as_deref(), Some("2"));
+    assert_eq!(rig.c.playback(), Playback::Loading);
+}
+
+#[test]
+fn the_wave_hears_started_finished_and_skipped_with_their_batch() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.wave(&["1", "2", "3"]);
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Started {
+                track_id: "1:a1".into()
+            }
+        )]
+    );
+    rig.signal(Signal::Ended(rig.ticket()));
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Finished {
+                track_id: "1:a1".into(),
+                played: 200.0
+            }
+        )]
+    );
+    rig.load();
+    rig.deck.position.set(Duration::from_millis(42_340));
+    rig.cmd(Command::Next);
+    assert_eq!(
+        rig.feedback(),
+        [(
+            "b".to_string(),
+            WaveEvent::Skipped {
+                track_id: "2:a2".into(),
+                played: 42.3
+            }
+        )]
+    );
+    // Третий ещё грузится: он не звучал, пропускать нечего.
+    let more = rig.c.wave_seq;
+    rig.cmd(Command::Next);
+    assert!(rig.feedback().is_empty());
+    rig.done(Done::WaveMore(
+        more,
+        Ok(WaveBatch {
+            session_id: "s1".into(),
+            batch_id: "b2".into(),
+            tracks: tracks(&["4"]),
+        }),
+    ));
+    assert_eq!(rig.load(), "4");
+    assert_eq!(rig.feedback()[0].0, "b2", "трек второго пакета — с его id");
+
+    // Переоткрытое устройство продолжает тот же трек — это не новый старт.
+    rig.signal(Signal::DeviceLost(rig.c.device_seq));
+    rig.load();
+    assert!(rig.feedback().is_empty());
+}
+
+#[test]
+fn a_failed_wave_feedback_is_only_logged() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.wave(&["1"]);
+    rig.done(Done::WaveFeedback(Err(Error::server("нет"))));
+    assert_eq!(rig.fx.log.len(), 1);
+    assert_eq!(rig.c.notice(), None);
+}
+
+#[test]
+fn own_playlists_load_once_and_wait_for_the_account() {
+    let mut rig = Rig::new();
+    let account = rig.job(|j| match j {
+        Job::Account { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.cmd(Command::LoadOwn);
+    assert!(rig.c.own().loading);
+    assert!(rig.changed(Changes::OWN));
+    assert!(
+        !rig.has_job(|j| matches!(j, Job::Playlists { .. })),
+        "uid ещё не знаем"
+    );
+    rig.cmd(Command::LoadOwn);
+    assert!(rig.fx.jobs.is_empty(), "уже грузится");
+    // Пришёл аккаунт — запрос уходит.
+    rig.done(Done::Account(account, Ok(me())));
+    let seq = rig.job(|j| match j {
+        Job::Playlists { seq, uid, .. } if uid == "u1" => Some(*seq),
+        _ => None,
+    });
+    rig.cmd(Command::LoadOwn);
+    assert!(rig.fx.jobs.is_empty(), "повторный вызов во время загрузки");
+    rig.done(Done::Playlists(
+        seq,
+        Ok(vec![playlist(1001, "Вечер"), playlist(1002, "Утро")]),
+    ));
+    assert!(rig.changed(Changes::OWN));
+    assert!(!rig.c.own().loading);
+    assert_eq!(rig.c.own().playlists.len(), 2);
+
+    rig.cmd(Command::LoadOwn);
+    let seq = rig.job(|j| match j {
+        Job::Playlists { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.done(Done::Playlists(seq, Err(Error::server("нет"))));
+    assert!(rig.c.own().failed);
+    assert_eq!(rig.c.notice(), None, "неудачу показывает сам список");
+}
+
+#[test]
+fn liked_tracks_replace_the_queue_without_unavailable_ones() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.wave(&["7", "8"]);
+    rig.cmd(Command::PlayLiked);
+    let seq = rig.collection_seq();
+    let mut liked = tracks(&["1", "2", "3"]);
+    liked[1].available = false;
+    rig.done(Done::Collection(seq, Source::Liked, Ok(liked)));
+    assert_eq!(rig.order(), ["1", "3"]);
+    assert_eq!(rig.c.queue().source(), Some(&Source::Liked));
+    assert!(!rig.c.in_wave(), "волна отменяется");
+    assert!(rig.changed(Changes::QUEUE | Changes::WAVE));
+    assert_eq!(rig.load(), "1");
+    assert!(rig.feedback().is_empty(), "не волна — отзывов нет");
+}
+
+#[test]
+fn liked_with_shuffle_plays_shuffled_and_toggle_restores_the_order() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.cmd(Command::ToggleShuffle);
+    rig.cmd(Command::PlayLiked);
+    let seq = rig.collection_seq();
+    let ids = ["1", "2", "3", "4", "5", "6", "7", "8"];
+    rig.done(Done::Collection(seq, Source::Liked, Ok(tracks(&ids))));
+    let shuffled = rig.order();
+    assert_ne!(shuffled, ids);
+    let mut sorted = shuffled.clone();
+    sorted.sort();
+    assert_eq!(sorted, ids);
+    let playing = rig.load();
+    rig.cmd(Command::ToggleShuffle);
+    assert_eq!(rig.order(), ids);
+    assert_eq!(rig.playing(), Some(playing), "трек не прерывается");
+}
+
+#[test]
+fn an_empty_collection_says_so_and_keeps_the_queue() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.find("x", &["1"]);
+    rig.cmd(Command::PlayResult(0));
+    rig.load();
+    rig.cmd(Command::PlayLiked);
+    let seq = rig.collection_seq();
+    let mut gone = tracks(&["5"]);
+    gone[0].available = false;
+    rig.done(Done::Collection(seq, Source::Liked, Ok(gone)));
+    assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Other)));
+    assert_eq!(
+        rig.c.queue().source(),
+        Some(&Source::Search { query: "x".into() })
+    );
+    assert_eq!(rig.playing().as_deref(), Some("1"));
+    assert_eq!(rig.c.playback(), Playback::Playing);
+}
+
+#[test]
+fn a_late_collection_does_not_override_what_was_started_after() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.cmd(Command::PlayLiked);
+    let old = rig.collection_seq();
+    rig.cmd(Command::StartWave);
+    rig.done(Done::Collection(old, Source::Liked, Ok(tracks(&["1"]))));
+    assert!(rig.c.queue().is_empty(), "волну запустили позже");
+    assert!(rig.c.wave_starting());
+
+    rig.find("x", &["5"]);
+    rig.cmd(Command::PlayLiked);
+    let old = rig.collection_seq();
+    rig.cmd(Command::PlayResult(0));
+    rig.done(Done::Collection(old, Source::Liked, Ok(tracks(&["1"]))));
+    assert_eq!(rig.playing().as_deref(), Some("5"));
+
+    // Сменили вход — ответ прежнего не играет.
+    rig.cmd(Command::PlayLiked);
+    let old = rig.collection_seq();
+    rig.cmd(Command::Logout);
+    rig.done(Done::Code(1, Ok(code())));
+    rig.done(Done::Polled(1, Poll::Done(token())));
+    rig.done(Done::Collection(old, Source::Liked, Ok(tracks(&["1"]))));
+    assert!(rig.c.queue().is_empty());
+}
+
+#[test]
+fn a_playlist_plays_and_cancels_a_starting_wave() {
+    let mut rig = Rig::signed(&[], &[]);
+    rig.cmd(Command::LoadOwn);
+    let seq = rig.job(|j| match j {
+        Job::Playlists { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.done(Done::Playlists(
+        seq,
+        Ok(vec![playlist(1001, "Вечер"), playlist(1002, "Утро")]),
+    ));
+    rig.cmd(Command::PlayPlaylist(5));
+    assert!(rig.fx.jobs.is_empty(), "такого плейлиста нет");
+    rig.cmd(Command::StartWave);
+    let wave = rig.c.wave_seq;
+    rig.cmd(Command::PlayPlaylist(1));
+    assert!(!rig.c.wave_starting());
+    assert!(rig.changed(Changes::WAVE));
+    let (seq, kind) = rig.job(|j| match j {
+        Job::Playlist {
+            seq, kind, title, ..
+        } if title == "Утро" => Some((*seq, *kind)),
+        _ => None,
+    });
+    assert_eq!(kind, 1002);
+    rig.done(Done::WaveStarted(wave, Ok(batch("s1", &["9"]))));
+    assert!(rig.c.queue().is_empty(), "волна опоздала");
+    let source = Source::Playlist {
+        kind: 1002,
+        title: "Утро".into(),
+    };
+    rig.done(Done::Collection(
+        seq,
+        source.clone(),
+        Ok(tracks(&["1", "2"])),
+    ));
+    assert_eq!(rig.c.queue().source(), Some(&source));
+    assert_eq!(rig.load(), "1");
+}
+
+#[test]
+fn logout_forgets_the_collection() {
+    let mut rig = Rig::signed(&["1", "2"], &["3"]);
+    rig.cmd(Command::LoadOwn);
+    let seq = rig.job(|j| match j {
+        Job::Playlists { seq, .. } => Some(*seq),
+        _ => None,
+    });
+    rig.done(Done::Playlists(seq, Ok(vec![playlist(1001, "Вечер")])));
+    rig.cmd(Command::Logout);
+    assert!(rig.changed(Changes::LIKES | Changes::OWN));
+    assert_eq!(rig.c.liked_count(), 0);
+    assert!(!rig.c.is_disliked(&track("3")));
+    assert!(rig.c.own().playlists.is_empty());
+    rig.done(Done::Playlists(seq, Ok(vec![playlist(1001, "Вечер")])));
+    assert!(rig.c.own().playlists.is_empty(), "ответ прежнего входа");
 }
 
 #[test]

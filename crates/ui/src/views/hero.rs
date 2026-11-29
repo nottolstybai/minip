@@ -237,6 +237,10 @@ fn sub_line(c: &Controller) -> Option<SharedString> {
         Some(Source::Search { query }) => {
             let _ = write!(s, "Поиск «{query}» · ");
         }
+        Some(Source::Liked) => s.push_str("Мне нравится · "),
+        Some(Source::Playlist { title, .. }) => {
+            let _ = write!(s, "{title} · ");
+        }
         None => {}
     }
     if c.shuffle() && c.can_shuffle() {
