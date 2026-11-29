@@ -4,6 +4,7 @@
 //! cargo run -p minip-core --example cli -- me
 //! cargo run -p minip-core --example cli -- search кино группа крови
 //! cargo run -p minip-core --example cli -- url <track_id>
+//! cargo run -p minip-core --example cli -- lyrics <track_id | текст поиска> — текст песни
 //! cargo run -p minip-core --example cli -- wave
 //! cargo run -p minip-core --example cli -- likes          — сколько лайков, первые 10
 //! cargo run -p minip-core --example cli -- playlists      — свои плейлисты
@@ -45,6 +46,7 @@ fn main() -> ExitCode {
             );
             Ok(())
         }),
+        Some("lyrics") => api().and_then(|a| lyrics(&a, &args[1..].join(" "))),
         Some("search") => api().and_then(|a| {
             for t in a.search(&args[1..].join(" "))?.iter().take(10) {
                 println!(
@@ -599,4 +601,42 @@ mod ctl {
             }
         }
     }
+}
+
+/// Текст песни. `what` — id трека или текст поиска (берётся первый результат).
+fn lyrics(a: &Api, what: &str) -> Result<()> {
+    let id = if what.chars().all(|c| c.is_ascii_digit()) {
+        what.to_string()
+    } else {
+        let Some(t) = a.search(what)?.into_iter().next() else {
+            println!("ничего не нашлось");
+            return Ok(());
+        };
+        println!("{} — {} ({})", t.artists_line(), t.title, t.id);
+        t.id
+    };
+    let Some(l) = a.lyrics(&id)? else {
+        println!("текста нет");
+        return Ok(());
+    };
+    println!(
+        "{}",
+        if l.synced() {
+            "с отметками времени"
+        } else {
+            "без отметок времени"
+        }
+    );
+    for line in &l.lines {
+        match line.at {
+            Some(at) => println!(
+                "{:>2}:{:05.2}  {}",
+                at.as_secs() / 60,
+                at.as_secs_f32() % 60.0,
+                line.text
+            ),
+            None => println!("{}", line.text),
+        }
+    }
+    Ok(())
 }

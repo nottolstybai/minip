@@ -18,6 +18,7 @@
 | Seek | click the line under the visualizer or <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>→</kbd> / <kbd>←</kbd> |
 | Volume | <kbd>Alt</kbd>+<kbd>↑</kbd> / <kbd>Alt</kbd>+<kbd>↓</kbd> |
 | Like / dislike | <kbd>Ctrl</kbd>+<kbd>L</kbd> / <kbd>Ctrl</kbd>+<kbd>D</kbd> or the heart |
+| Lyrics | <kbd>Ctrl</kbd>+<kbd>T</kbd> |
 | Visualizer style | click it or press <kbd>Tab</kbd>: equalizer, silhouette, oscilloscope |
 | All commands | <kbd>Ctrl</kbd>+<kbd>K</kbd>; pick one to set your own shortcut |
 | Global hotkeys | <kbd>Ctrl</kbd>+<kbd>,</kbd> |

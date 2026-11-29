@@ -8,6 +8,7 @@ use crate::audio::{Loaded, Player};
 use crate::auth::{self, DeviceCode, Poll};
 use crate::config::SavedToken;
 use crate::cover::{self, Cover};
+use crate::lyrics::Lyrics;
 use crate::media::MediaEvent;
 use crate::model::{Account, Playlist, Track, WaveEvent};
 use crate::{Error, Result};
@@ -65,6 +66,9 @@ pub enum Command {
     RequestCode,
     /// Окно показали или спрятали.
     SetVisible(bool),
+    /// Интерфейс показывает текст песни (или перестал): пока показывает, текст
+    /// текущего трека грузится сам, и при смене трека тоже.
+    ShowLyrics(bool),
 }
 
 impl From<MediaEvent> for Command {
@@ -93,6 +97,8 @@ pub enum Done<T = Loaded> {
     Account(u64, Result<Account>),
     /// Вход продлён: новый токен (или почему не вышло).
     Renewed(u64, Result<SavedToken>),
+    /// Текст песни трека; None — у трека его нет.
+    Lyrics(u64, Result<Option<Lyrics>>),
     Searched(u64, Result<Vec<Track>>),
     WaveStarted(u64, Result<WaveBatch>),
     WaveMore(u64, Result<WaveBatch>),
@@ -179,6 +185,11 @@ pub enum Job {
     Renew {
         seq: u64,
         refresh: RefreshToken,
+    },
+    Lyrics {
+        seq: u64,
+        api: Api,
+        track_id: String,
     },
     Search {
         seq: u64,
@@ -275,6 +286,7 @@ impl Job {
             Job::Poll { seq, code } => Done::Polled(seq, auth::poll(&code)),
             Job::Account { seq, api } => Done::Account(seq, api.account()),
             Job::Renew { seq, refresh } => Done::Renewed(seq, auth::refresh(&refresh.0)),
+            Job::Lyrics { seq, api, track_id } => Done::Lyrics(seq, api.lyrics(&track_id)),
             Job::Search { seq, api, query } => Done::Searched(seq, api.search(&query)),
             Job::WaveStart { seq, api } => Done::WaveStarted(seq, api.wave_start()),
             Job::WaveMore {
@@ -372,7 +384,9 @@ impl Changes {
     pub const LIKES: Self = Self(1 << 15);
     /// Список своих плейлистов загружен, грузится или не загрузился.
     pub const OWN: Self = Self(1 << 16);
-    pub const ALL: Self = Self((1 << 17) - 1);
+    /// Текст песни текущего трека загрузился, грузится или его нет.
+    pub const LYRICS: Self = Self(1 << 17);
+    pub const ALL: Self = Self((1 << 18) - 1);
 
     pub fn contains(self, other: Self) -> bool {
         self.0 & other.0 == other.0

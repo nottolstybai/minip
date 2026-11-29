@@ -34,6 +34,7 @@ impl<A: Audio> Controller<A> {
             a.stop();
         }
         self.queue.set_pos(pos);
+        self.sync_lyrics();
         self.ticket.0 += 1;
         let ticket = self.ticket;
         self.playback = Playback::Loading;

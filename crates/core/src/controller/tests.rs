@@ -1534,3 +1534,80 @@ fn the_end_signal_reaches_the_sink() {
     (rig.c.sink)(Signal::Ended(Ticket(9)));
     assert_eq!(*rig.signals.lock().unwrap(), [Signal::Ended(Ticket(9))]);
 }
+
+/// Запрос текста в последней выдаче: номер и трек.
+fn lyrics_job(rig: &Rig) -> Option<(u64, String)> {
+    rig.fx.jobs.iter().find_map(|j| match j {
+        Job::Lyrics { seq, track_id, .. } => Some((*seq, track_id.clone())),
+        _ => None,
+    })
+}
+
+fn words(text: &str) -> Lyrics {
+    Lyrics::from_text(text).unwrap()
+}
+
+#[test]
+fn lyrics_load_only_while_shown_and_follow_the_track() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2", "3"]);
+    assert!(
+        lyrics_job(&rig).is_none(),
+        "текст не показывают — не грузим"
+    );
+    assert!(rig.c.lyrics().is_none());
+
+    rig.cmd(Command::ShowLyrics(true));
+    let (seq, id) = lyrics_job(&rig).unwrap();
+    assert_eq!(id, "1");
+    assert!(matches!(rig.c.lyrics(), Some(LyricsState::Loading)));
+    assert!(rig.changed(Changes::LYRICS));
+    rig.done(Done::Lyrics(seq, Ok(Some(words("раз\nдва")))));
+    assert!(matches!(rig.c.lyrics(), Some(LyricsState::Ready(l)) if l.lines.len() == 2));
+
+    // Следующий трек — его текст сразу.
+    rig.cmd(Command::Next);
+    assert_eq!(lyrics_job(&rig).unwrap().1, "2");
+
+    // Спрятали текст: следующему треку он не нужен.
+    rig.cmd(Command::ShowLyrics(false));
+    rig.cmd(Command::Next);
+    assert!(lyrics_job(&rig).is_none());
+    assert!(rig.c.lyrics().is_none(), "это текст прошлого трека");
+}
+
+#[test]
+fn lyrics_are_not_asked_twice_but_a_failure_is_retried() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2"]);
+    rig.cmd(Command::ShowLyrics(true));
+    let (seq, _) = lyrics_job(&rig).unwrap();
+    rig.done(Done::Lyrics(seq, Ok(None)));
+    assert!(matches!(rig.c.lyrics(), Some(LyricsState::Missing)));
+    rig.cmd(Command::ShowLyrics(false));
+    rig.cmd(Command::ShowLyrics(true));
+    assert!(lyrics_job(&rig).is_none(), "что текста нет, уже знаем");
+
+    rig.cmd(Command::Next);
+    let (seq, _) = lyrics_job(&rig).unwrap();
+    rig.done(Done::Lyrics(seq, Err(Error::server("503"))));
+    assert!(matches!(rig.c.lyrics(), Some(LyricsState::Failed)));
+    assert_eq!(rig.c.notice(), None, "текст не главное: без сообщения");
+    rig.cmd(Command::ShowLyrics(true));
+    assert_eq!(
+        lyrics_job(&rig).unwrap().1,
+        "2",
+        "не загрузился — просим снова"
+    );
+}
+
+#[test]
+fn lyrics_of_a_track_already_gone_are_dropped() {
+    let mut rig = Rig::new();
+    rig.wave(&["1", "2"]);
+    rig.cmd(Command::ShowLyrics(true));
+    let (old, _) = lyrics_job(&rig).unwrap();
+    rig.cmd(Command::Next);
+    rig.done(Done::Lyrics(old, Ok(Some(words("чужой")))));
+    assert!(matches!(rig.c.lyrics(), Some(LyricsState::Loading)));
+}

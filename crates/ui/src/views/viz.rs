@@ -20,9 +20,8 @@ use crate::look::{Look, SEEK_ZONE, TRACK, VIZ_HEIGHT, VIZ_INSET, WIDTH};
 const BARS: usize = 52;
 /// Размер холста: карточка не меняет размер, поэтому он известен заранее.
 const W: f32 = WIDTH - 2.0 * VIZ_INSET;
-const H: f32 = VIZ_HEIGHT - SEEK_ZONE;
-/// Сверху визуализатор растворяется в фоне: над ним шапка с названием трека.
-const FADE: f32 = 0.45 * VIZ_HEIGHT;
+/// Высота под текстом песни: только шкала трека, без эффекта.
+pub const BARE: f32 = SEEK_ZONE;
 /// Точку с непрозрачностью ниже этой глаз не видит.
 const FAINT: f32 = 0.02;
 /// Толщина шкалы трека.
@@ -69,6 +68,13 @@ pub struct Viz {
     seekable: bool,
     /// Поверх лежит список: картинка приглушена, шкала не перематывает.
     dim: bool,
+    /// Под текстом песни: только шкала трека, эффект не считается и не рисуется.
+    bare: bool,
+    /// Высота: обычная или [`BARE`].
+    height: f32,
+    /// Докуда закрашена шкала, в пикселях: без эффекта кадр нужен, только когда
+    /// она сдвинулась.
+    bar_px: i32,
     /// Мышь над шкалой трека: докуда перемотает клик (0..1).
     hover: Option<f32>,
     /// Сколько трека сыграно, 0..1.
@@ -151,6 +157,9 @@ impl Viz {
             frozen: false,
             seekable: false,
             dim: false,
+            bare: false,
+            height: VIZ_HEIGHT,
+            bar_px: -1,
             hover: None,
             progress: 0.0,
             duration: Duration::ZERO,
@@ -183,6 +192,33 @@ impl Viz {
             self.dim = dim;
             self.hover = None;
             cx.notify();
+        }
+    }
+
+    /// Под текстом песни остаётся только шкала трека; или вернуть эффект.
+    pub fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
+        if self.bare != bare {
+            self.bare = bare;
+            self.height = if bare { BARE } else { VIZ_HEIGHT };
+            self.bar_px = -1;
+            self.hover = None;
+            self.compose();
+            cx.notify();
+        }
+    }
+
+    /// Высота холста эффекта: над шкалой трека.
+    fn canvas(&self) -> f32 {
+        self.height - SEEK_ZONE
+    }
+
+    /// Сверху визуализатор растворяется в фоне: над ним шапка с названием трека.
+    /// Полоса под текстом песни не растворяется: она и так низкая.
+    fn fade(&self) -> f32 {
+        if self.height < VIZ_HEIGHT {
+            0.0
+        } else {
+            0.45 * VIZ_HEIGHT
         }
     }
 
@@ -243,7 +279,7 @@ impl Viz {
             // На паузе картинка застыла.
             Playback::Paused => false,
             Playback::Idle | Playback::Loading => {
-                !(self.analysis.silent() && self.effect.settled())
+                !self.bare && !(self.analysis.silent() && self.effect.settled())
             }
         }
     }
@@ -277,7 +313,18 @@ impl Viz {
         let due = self
             .last_frame
             .is_none_or(|t| now.saturating_duration_since(t) >= self.gap);
-        if due {
+        if due && self.bare {
+            // Эффекта нет: разбор звука не нужен, а рисовать есть что, только когда
+            // шкала сдвинулась на пиксель. Кадры всё равно идут: на них едет текст.
+            self.last_frame = Some(now);
+            self.sync(cx);
+            cx.emit(Frame);
+            let bar_px = (self.progress * W).round() as i32;
+            if bar_px != self.bar_px {
+                self.bar_px = bar_px;
+                cx.notify();
+            }
+        } else if due {
             self.last_frame = Some(now);
             let dt = self
                 .analysis
@@ -297,8 +344,16 @@ impl Viz {
     /// Собрать фигуры кадра из того, что сейчас слышно.
     fn compose(&mut self) {
         self.scene.clear();
-        self.effect
-            .draw(&self.analysis, W, H, self.frozen, &mut self.scene);
+        if self.bare {
+            return;
+        }
+        self.effect.draw(
+            &self.analysis,
+            W,
+            self.canvas(),
+            self.frozen,
+            &mut self.scene,
+        );
     }
 
     fn paint(&self, bounds: Bounds<Pixels>, look: &Look, window: &mut Window) {
@@ -307,9 +362,9 @@ impl Viz {
         for (paint, shapes) in self.scene.layers() {
             match paint {
                 Paint::Fill { alpha } => {
-                    paint_dots(shapes, alpha * dim, x0, y0, look, window);
+                    paint_dots(shapes, alpha * dim, x0, y0, self.fade(), look, window);
                     paint_path(alpha * dim, look, window, || {
-                        areas(&self.scene, shapes, x0, y0)
+                        areas(&self.scene, shapes, x0, y0, self.canvas())
                     });
                 }
                 Paint::Stroke { alpha, width } => {
@@ -322,7 +377,7 @@ impl Viz {
 
         // Шкала трека — нижний край визуализатора. Под мышью она толще.
         let bar = if self.hover.is_some() { BAR_HOVER } else { BAR };
-        let y = y0 + VIZ_HEIGHT - bar;
+        let y = y0 + self.height - bar;
         let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(bar)));
         let rail = Rgba {
             a: TRACK.a * dim,
@@ -361,7 +416,16 @@ impl Viz {
 }
 
 /// Прямоугольники и точки слоя заливки. Сверху они растворяются в фоне.
-fn paint_dots(shapes: &[Shape], alpha: f32, x0: f32, y0: f32, look: &Look, window: &mut Window) {
+/// `fade` — на какой высоте от верха точки проявляются полностью; 0 — сразу.
+fn paint_dots(
+    shapes: &[Shape],
+    alpha: f32,
+    x0: f32,
+    y0: f32,
+    fade: f32,
+    look: &Look,
+    window: &mut Window,
+) {
     if !shapes.iter().any(|s| matches!(s, Shape::Rect { .. })) {
         return;
     }
@@ -373,7 +437,11 @@ fn paint_dots(shapes: &[Shape], alpha: f32, x0: f32, y0: f32, look: &Look, windo
             let Shape::Rect { x, y, w, h, radius } = *shape else {
                 continue;
             };
-            let a = alpha * ((y + h / 2.0) / FADE).min(1.0);
+            let a = if fade > 0.0 {
+                alpha * ((y + h / 2.0) / fade).min(1.0)
+            } else {
+                alpha
+            };
             // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
             if a < FAINT {
                 continue;
@@ -470,7 +538,7 @@ fn trace(
 
 /// Области слоя заливки — одним путём: каждая — кривая, замкнутая вниз до нижнего
 /// края холста. None — областей в слое нет.
-fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32) -> Option<Path> {
+fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, h: f32) -> Option<Path> {
     // Области одного слоя могут перекрыться: пусть сложатся, а не вычтутся.
     let mut path = PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
         fill_rule: FillRule::NonZero,
@@ -486,8 +554,8 @@ fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32) -> Option<Path> {
             continue;
         };
         trace(&mut path, points, *smooth, at);
-        path.line_to(at([last[0], H]));
-        path.line_to(at([first[0], H]));
+        path.line_to(at([last[0], h]));
+        path.line_to(at([first[0], h]));
         path.close();
         any = true;
     }

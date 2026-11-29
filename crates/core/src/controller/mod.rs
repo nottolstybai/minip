@@ -14,6 +14,7 @@ mod collection;
 mod device;
 mod input;
 mod login;
+mod lyrics;
 mod playback;
 mod queue;
 #[cfg(test)]
@@ -28,6 +29,7 @@ use crate::audio::{Player, SampleRing, Start};
 use crate::auth::DeviceCode;
 use crate::config::SavedToken;
 use crate::cover::Cover;
+use crate::lyrics::Lyrics;
 use crate::model::{Account, Playlist, Track};
 use crate::{Error, ErrorKind, Result};
 
@@ -104,6 +106,18 @@ pub struct Own {
     pub loading: bool,
     /// Последняя загрузка не удалась.
     pub failed: bool,
+}
+
+/// Текст песни трека.
+#[derive(Debug, Clone)]
+pub enum LyricsState {
+    /// Запрошен, ответа ещё нет.
+    Loading,
+    Ready(Arc<Lyrics>),
+    /// У трека текста нет.
+    Missing,
+    /// Не загрузился: нет сети, сервер не ответил.
+    Failed,
 }
 
 /// С чем запустить контроллер.
@@ -208,6 +222,13 @@ pub struct Controller<A: Audio = Player> {
     /// если с тех пор запустили что-то другое.
     play_seq: u64,
 
+    /// Интерфейс показывает текст песни: грузить его для каждого нового трека.
+    lyrics_wanted: bool,
+    /// Текст последнего трека, для которого его просили: id трека и состояние.
+    lyrics: Option<(String, LyricsState)>,
+    /// Номер запроса текста: ответ для прошлого трека не нужен.
+    lyrics_seq: u64,
+
     volume: f32,
     shuffle: bool,
     settings_seq: u64,
@@ -257,6 +278,9 @@ impl<A: Audio> Controller<A> {
             own: Own::default(),
             own_seq: 0,
             play_seq: 0,
+            lyrics_wanted: false,
+            lyrics: None,
+            lyrics_seq: 0,
             volume: boot.volume.clamp(0.0, 1.0),
             shuffle: boot.shuffle,
             settings_seq: 0,
@@ -332,6 +356,7 @@ impl<A: Audio> Controller<A> {
             Command::RequestCode if self.api.is_none() => self.request_code(),
             Command::RequestCode => {}
             Command::SetVisible(v) => self.set_visible(v),
+            Command::ShowLyrics(show) => self.show_lyrics(show),
         }
     }
 
@@ -341,6 +366,7 @@ impl<A: Audio> Controller<A> {
             Done::Polled(seq, p) => self.polled(seq, p),
             Done::Account(seq, r) => self.account_ready(seq, r),
             Done::Renewed(seq, r) => self.renewed(seq, r),
+            Done::Lyrics(seq, r) => self.lyrics_ready(seq, r),
             Done::Searched(seq, r) => self.searched(seq, r),
             Done::WaveStarted(seq, r) => self.wave_started(seq, r),
             Done::WaveMore(seq, r) => self.wave_more(seq, r),
@@ -571,6 +597,8 @@ impl<A: Audio> Controller<A> {
         self.own = Own::default();
         self.own_seq += 1;
         self.play_seq += 1;
+        self.lyrics = None;
+        self.lyrics_seq += 1;
         if let Some(a) = &self.audio {
             a.stop();
         }
@@ -591,7 +619,8 @@ impl<A: Audio> Controller<A> {
                 | Changes::NOTICE
                 | Changes::MEDIA_TRACK
                 | Changes::LIKES
-                | Changes::OWN,
+                | Changes::OWN
+                | Changes::LYRICS,
         );
         self.login.expired = expired;
         // Скрытое окно код не просит: попросит, когда его покажут.

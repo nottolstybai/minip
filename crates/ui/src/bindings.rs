@@ -148,6 +148,7 @@ pub fn id(cmd: Cmd) -> &'static str {
         Cmd::Own => "own",
         Cmd::Wave => "wave",
         Cmd::Liked => "liked",
+        Cmd::Lyrics => "lyrics",
         Cmd::Pin => "pin",
         Cmd::Hide => "hide",
         Cmd::Quit => "quit",
@@ -163,7 +164,7 @@ pub fn id(cmd: Cmd) -> &'static str {
 }
 
 /// Раскладка по умолчанию — из брифа.
-const DEFAULTS: [(Cmd, &str); 11] = [
+const DEFAULTS: [(Cmd, &str); 12] = [
     (Cmd::Toggle, "space"),
     (Cmd::Next, "alt right"),
     (Cmd::Prev, "alt left"),
@@ -175,6 +176,7 @@ const DEFAULTS: [(Cmd, &str); 11] = [
     (Cmd::Like, "ctrl l"),
     (Cmd::Dislike, "ctrl d"),
     (Cmd::Pin, "ctrl p"),
+    (Cmd::Lyrics, "ctrl t"),
 ];
 
 /// Клавиши, на которых держится сама карточка: их не переназначить. Срабатывают они

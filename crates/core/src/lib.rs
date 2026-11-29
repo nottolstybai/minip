@@ -20,6 +20,7 @@ pub mod cover;
 mod error;
 pub mod hotkey;
 mod http;
+pub mod lyrics;
 pub mod media;
 pub mod model;
 pub mod single;

@@ -120,6 +120,7 @@ impl Card {
             Cmd::Dislike => self.dislike(cx),
             Cmd::Own => self.open_own(cx),
             Cmd::Liked => self.command(Command::PlayLiked, cx),
+            Cmd::Lyrics => self.toggle_lyrics(cx),
             Cmd::Wave => self.command(Command::StartWave, cx),
             Cmd::Pin => self.toggle_pin(cx),
             Cmd::Hide => self.hide(window, cx),
@@ -152,6 +153,7 @@ impl Card {
                 format!("{} · {plus}", a.name)
             }),
             effect: self.viz.read(cx).effect(),
+            lyrics: self.lyrics_shown,
         }
     }
 

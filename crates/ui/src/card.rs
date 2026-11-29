@@ -14,7 +14,7 @@ use futures::channel::mpsc;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use minip_core::config::{self, Settings};
-use minip_core::controller::{Changes, Command, Source};
+use minip_core::controller::{Changes, Command, LyricsState, Source};
 use minip_core::hotkey::{Action as HotkeyAction, Hotkeys};
 use minip_core::model::Track;
 use minip_core::single;
@@ -30,6 +30,7 @@ use crate::views::hero::{self, Hero};
 use crate::views::line::{self, Line};
 use crate::views::list::{Item, List, Picked, Row};
 use crate::views::login::Login;
+use crate::views::lyrics::Lyrics;
 use crate::views::title::Title;
 use crate::views::toast::Toast;
 use crate::views::viz::{self, Viz};
@@ -94,6 +95,16 @@ pub struct Card {
     /// Свечение фона цветами обложки.
     glow: Entity<Glow>,
     title: Entity<Title>,
+    /// Текст песни на месте шапки.
+    lyrics: Entity<Lyrics>,
+    /// Режим текста песни (Ctrl+T). Остаётся и после того, как окно спрятали:
+    /// закреплённая карточка с текстом — маленькое караоке.
+    lyrics_shown: bool,
+    /// Текст на экране сейчас. В режиме текста у трека без слов на экране обычный
+    /// плеер, а текст вернётся со следующей песней, где он есть.
+    lyrics_view: bool,
+    /// У какого трека уже сказали, что текста нет: говорим один раз.
+    lyrics_told: Option<String>,
     viz: Entity<Viz>,
     toast: Entity<Toast>,
     line: Entity<Line>,
@@ -157,6 +168,10 @@ impl Card {
         let toast = cx.new(Toast::new);
         let list = cx.new(List::new);
         let login = cx.new(|cx| Login::new(host.clone(), cx));
+        let lyrics = {
+            let (host, hero) = (host.clone(), hero.clone());
+            cx.new(|cx| Lyrics::new(host, hero, &viz, pinned, window, cx))
+        };
 
         let subscriptions = vec![
             // Сочетания команд (свои у каждого): нажатие сверяется с таблицей раньше,
@@ -275,6 +290,10 @@ impl Card {
             hero,
             glow,
             title,
+            lyrics,
+            lyrics_shown: false,
+            lyrics_view: false,
+            lyrics_told: None,
             viz,
             toast,
             line,
@@ -300,6 +319,9 @@ impl Card {
         };
         // Обложка могла прийти раньше окна: цвета — сразу её.
         card.recolor(window, cx);
+        if start.lyrics {
+            card.toggle_lyrics(cx);
+        }
         card
     }
 
@@ -337,6 +359,9 @@ impl Card {
                 "По порядку"
             };
             self.toast.update(cx, |toast, cx| toast.say(text, cx));
+        }
+        if self.lyrics_shown && changed.intersects(Changes::LYRICS | Changes::QUEUE) {
+            self.sync_lyrics_view(cx);
         }
         if changed.contains(Changes::SEARCH) {
             let search = self.host.read(cx).ctl().search();
@@ -627,8 +652,52 @@ impl Card {
             self.set_mode(Mode::Player, cx);
         } else if self.mode == Mode::Own {
             self.set_mode(Mode::Player, cx);
+        } else if self.lyrics_view {
+            self.toggle_lyrics(cx);
         } else {
             self.hide(window, cx);
+        }
+    }
+
+    /// Ctrl+T: текст песни на месте шапки, от визуализатора остаётся шкала трека.
+    pub fn toggle_lyrics(&mut self, cx: &mut Context<Self>) {
+        self.lyrics_shown = !self.lyrics_shown;
+        let shown = self.lyrics_shown;
+        // Спрятанному окну текст не нужен: грузить начнём, когда его покажут.
+        self.command(Command::ShowLyrics(shown && self.visible), cx);
+        // Попросили сами — сказать, что текста нет, даже если уже говорили.
+        self.lyrics_told = None;
+        self.set_lyrics_view(shown, cx);
+        if shown {
+            self.sync_lyrics_view(cx);
+        }
+    }
+
+    /// Текст пришёл, его нет или сменился трек: показать текст или плеер.
+    fn sync_lyrics_view(&mut self, cx: &mut Context<Self>) {
+        let ctl = self.host.read(cx).ctl();
+        let track = ctl.current().map(|t| t.id.clone());
+        let (view, say) = match ctl.lyrics() {
+            Some(LyricsState::Ready(_)) => (true, None),
+            Some(LyricsState::Missing) => (false, Some("У этого трека нет текста")),
+            Some(LyricsState::Failed) => (false, Some("Текст песни не загрузился")),
+            // Грузится: пока на экране то же, что было.
+            Some(LyricsState::Loading) | None => (self.lyrics_view, None),
+        };
+        if let Some(text) = say
+            && self.lyrics_told != track
+        {
+            self.lyrics_told = track;
+            self.toast.update(cx, |toast, cx| toast.say(text, cx));
+        }
+        self.set_lyrics_view(view, cx);
+    }
+
+    fn set_lyrics_view(&mut self, view: bool, cx: &mut Context<Self>) {
+        if self.lyrics_view != view {
+            self.lyrics_view = view;
+            self.viz.update(cx, |viz, cx| viz.set_bare(view, cx));
+            cx.notify();
         }
     }
 
@@ -702,6 +771,8 @@ impl Card {
         self.settings.pinned = Some(pinned);
         self.save(|s| s.pinned = Some(pinned));
         self.hero.update(cx, |hero, cx| hero.set_pinned(pinned, cx));
+        self.lyrics
+            .update(cx, |lyrics, cx| lyrics.set_pinned(pinned, cx));
         let text = if pinned {
             "Закреплено поверх окон"
         } else {
@@ -761,6 +832,9 @@ impl Card {
         if !self.visible {
             self.visible = true;
             self.command(Command::SetVisible(true), cx);
+            if self.lyrics_shown {
+                self.command(Command::ShowLyrics(true), cx);
+            }
         }
     }
 
@@ -772,6 +846,9 @@ impl Card {
         self.remember_place(window);
         platform::hide(window);
         self.command(Command::SetVisible(false), cx);
+        if self.lyrics_shown {
+            self.command(Command::ShowLyrics(false), cx);
+        }
         // В следующий раз карточка откроется плеером, с пустой строкой.
         self.input.update(cx, |input, cx| input.clean(window, cx));
         self.placeholder(false, window, cx);
@@ -973,6 +1050,12 @@ impl Render for Card {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // У каждой части — точный размер: без него gpui не может её кэшировать.
         let viz_bottom = LINE + VIZ_GAP;
+        // С текстом песни визуализатор сжат в полосу.
+        let viz_height = if self.lyrics_view {
+            viz::BARE
+        } else {
+            VIZ_HEIGHT
+        };
         // Название — в строке шапки справа от обложки, отдельной частью: оно движется.
         let title = StyleRefinement::default()
             .absolute()
@@ -992,13 +1075,13 @@ impl Render for Card {
             .top_0()
             .left_0()
             .right_0()
-            .bottom(px(viz_bottom + VIZ_HEIGHT));
+            .bottom(px(viz_bottom + viz_height));
         let viz = StyleRefinement::default()
             .absolute()
             .left(px(VIZ_INSET))
             .right(px(VIZ_INSET))
             .bottom(px(viz_bottom))
-            .h(px(VIZ_HEIGHT));
+            .h(px(viz_height));
         let bottom = StyleRefinement::default()
             .absolute()
             .left_0()
@@ -1034,8 +1117,11 @@ impl Render for Card {
                 .child(self.line.clone().cached(bottom));
         }
         let mut card = card.child(self.viz.clone().cached(viz));
-        card = if self.mode == Mode::Player {
-            card.child(drag_zone(viz_bottom + VIZ_HEIGHT))
+        card = if self.mode == Mode::Player && self.lyrics_view {
+            card.child(drag_zone(viz_bottom + viz_height))
+                .child(self.lyrics.clone().cached(top))
+        } else if self.mode == Mode::Player {
+            card.child(drag_zone(viz_bottom + viz_height))
                 .child(self.hero.clone().cached(top))
                 .child(self.title.clone().cached(title))
         } else {

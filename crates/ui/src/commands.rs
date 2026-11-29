@@ -54,6 +54,8 @@ pub enum Cmd {
     Own,
     Wave,
     Liked,
+    /// Показать или спрятать текст песни.
+    Lyrics,
     Pin,
     Hide,
     Quit,
@@ -75,6 +77,8 @@ pub struct State {
     pub account: Option<String>,
     /// Эффект визуализатора сейчас: его строка помечена.
     pub effect: EffectKind,
+    /// Текст песни показан: команда его спрячет.
+    pub lyrics: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +199,17 @@ pub fn entries(state: &State) -> Vec<Entry> {
             "Включить «Мне нравится»",
             &[],
             "лайки коллекция",
+        ),
+        cmd(
+            Lyrics,
+            Music,
+            if state.lyrics {
+                "Скрыть текст песни"
+            } else {
+                "Текст песни"
+            },
+            &["Ctrl", "T"],
+            "слова лирика караоке",
         ),
         cmd(
             Pin,
@@ -413,8 +428,11 @@ mod tests {
             account: Some("Имя · Плюс".into()),
             liked: true,
             effect: EffectKind::Scope,
+            lyrics: true,
         };
         assert_eq!(name(&off, Cmd::Shuffle), Some("Перемешать"));
+        assert_eq!(name(&off, Cmd::Lyrics), Some("Текст песни"));
+        assert_eq!(name(&on, Cmd::Lyrics), Some("Скрыть текст песни"));
         assert_eq!(name(&on, Cmd::Shuffle), Some("Играть по порядку"));
         assert_eq!(name(&off, Cmd::Pin), Some("Закрепить окно"));
         assert_eq!(name(&on, Cmd::Pin), Some("Открепить окно"));

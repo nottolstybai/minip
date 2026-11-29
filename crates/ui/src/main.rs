@@ -4,7 +4,8 @@
 //! `--pinned` — закрепить (окно не спрячется, когда фокус уйдёт), `--hidden` — не
 //! показывать окно, `--wave` — сразу включить «Мою волну» (волна шлёт Яндексу отзывы
 //! и меняет рекомендации; для замеров лучше `--liked` — «Мне нравится»), `--effect
-//! equalizer|silhouette|scope` — эффект визуализатора, `--inactive` — показать
+//! equalizer|silhouette|scope` — эффект визуализатора, `--lyrics` — сразу текст песни,
+//! `--inactive` — показать
 //! окно, не отдавая ему фокус (неактивному окну gpui даёт около 30 кадров: так
 //! живёт закреплённая карточка, пока работаешь в другом окне), `--fps` — раз в секунду
 //! писать в stderr, сколько кадров монитора пришло и сколько нарисовано, `--quit-after N`
@@ -62,6 +63,8 @@ pub struct Start {
     pub liked: bool,
     /// Эффект визуализатора вместо того, что в настройках (настройки не меняются).
     pub effect: Option<EffectKind>,
+    /// Сразу показать текст песни.
+    pub lyrics: bool,
     pub inactive: bool,
     pub fps: bool,
 }
@@ -81,6 +84,7 @@ fn main() {
         hidden: has("--hidden"),
         wave: has("--wave"),
         liked: has("--liked"),
+        lyrics: has("--lyrics"),
         effect: args
             .iter()
             .position(|a| a == "--effect")

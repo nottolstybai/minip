@@ -7,6 +7,7 @@ pub mod hero;
 pub mod line;
 pub mod list;
 pub mod login;
+pub mod lyrics;
 pub mod title;
 pub mod toast;
 pub mod viz;

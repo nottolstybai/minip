@@ -99,6 +99,11 @@ impl Hero {
         }
     }
 
+    /// Обложка, готовая к показу: её же показывает текст песни.
+    pub fn picture(&self) -> Option<Arc<RenderImage>> {
+        self.picture.clone()
+    }
+
     /// Взять у плеера новую обложку и освободить прежнюю.
     fn take_cover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cover = self.host.read(cx).ctl().cover().cloned();
@@ -267,7 +272,7 @@ pub fn headline(c: &Controller) -> (SharedString, SharedString) {
 /// Откуда играет и где трек сейчас: «Моя волна · 0:42 / 3:29». Пауза видна и так:
 /// визуализатор застывает и тускнеет.
 fn sub_line(c: &Controller) -> Option<SharedString> {
-    let track = c.current()?;
+    c.current()?;
     let mut s = String::new();
     match c.queue().source() {
         Some(Source::Wave) => s.push_str("Моя волна · "),
@@ -283,19 +288,22 @@ fn sub_line(c: &Controller) -> Option<SharedString> {
     if c.shuffle() && c.can_shuffle() {
         s.push_str("вперемешку · ");
     }
-    match c.playback() {
-        Playback::Loading => s.push_str("Загрузка…"),
-        state => {
-            let _ = write!(
-                s,
-                "{} / {}",
-                clock(c.position().as_millis() as u64),
-                clock(track.duration_ms)
-            );
-            if state == Playback::Idle {
-                s.push_str(" · конец очереди");
-            }
-        }
+    s.push_str(&time_line(c)?);
+    if c.playback() == Playback::Idle {
+        s.push_str(" · конец очереди");
     }
     Some(s.into())
+}
+
+/// Где трек сейчас: «0:42 / 3:29», пока грузится — «Загрузка…». None — трека нет.
+pub fn time_line(c: &Controller) -> Option<String> {
+    let track = c.current()?;
+    Some(match c.playback() {
+        Playback::Loading => "Загрузка…".into(),
+        _ => format!(
+            "{} / {}",
+            clock(c.position().as_millis() as u64),
+            clock(track.duration_ms)
+        ),
+    })
 }

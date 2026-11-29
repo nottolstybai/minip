@@ -11,6 +11,7 @@ use sha2::Sha256;
 
 use crate::error::short;
 use crate::http::{self, ANDROID_CLIENT, API_BASE, DESKTOP_CLIENT, MP3_SALT, SIGN_KEY, agent};
+use crate::lyrics::Lyrics;
 use crate::model::{Account, Playlist, StreamInfo, Track, WaveEvent, id_of};
 use crate::{Error, ErrorKind, Result};
 
@@ -77,6 +78,12 @@ impl Api {
     }
 
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let (status, text) = self.get_raw(path, query)?;
+        result(status, &text)
+    }
+
+    /// GET без разбора ответа: код и тело.
+    fn get_raw(&self, path: &str, query: &[(&str, &str)]) -> Result<(u16, String)> {
         let url = format!("{API_BASE}{path}");
         let mut req = agent()
             .get(&url)
@@ -89,7 +96,7 @@ impl Api {
         }
         let mut resp = req.call()?;
         let status = resp.status().as_u16();
-        result(status, &resp.body_mut().read_to_string()?)
+        Ok((status, resp.body_mut().read_to_string()?))
     }
 
     /// POST от имени десктопного клиента: так сервер отдаёт сессии волны.
@@ -219,6 +226,57 @@ impl Api {
         })
     }
 
+    /// Текст песни: с отметками времени, если они есть, иначе простой. None — у трека
+    /// нет текста. Чтение, аккаунт не меняет.
+    pub fn lyrics(&self, track_id: &str) -> Result<Option<Lyrics>> {
+        if let Some(l) = self
+            .lyrics_text(track_id, true)?
+            .as_deref()
+            .and_then(Lyrics::from_lrc)
+        {
+            return Ok(Some(l));
+        }
+        Ok(self
+            .lyrics_text(track_id, false)?
+            .as_deref()
+            .and_then(Lyrics::from_text))
+    }
+
+    /// Текст песни как его отдаёт Яндекс: LRC (`synced`, строки с отметками
+    /// `[мм:сс.сс]`) или простой текст. None — у трека нет текста в таком виде.
+    pub fn lyrics_text(&self, track_id: &str, synced: bool) -> Result<Option<String>> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+            .to_string();
+        let sign = sign(&format!("{track_id}{ts}"))?;
+        let format = if synced { "LRC" } else { "TEXT" };
+        let (status, text) = self.get_raw(
+            &format!("/tracks/{track_id}/lyrics"),
+            &[("format", format), ("timeStamp", &ts), ("sign", &sign)],
+        )?;
+        // Текста нет — сервер отвечает 404.
+        if status == 404 {
+            return Ok(None);
+        }
+        let v = result(status, &text)?;
+        let url = v
+            .get("downloadUrl")
+            .and_then(Value::as_str)
+            .ok_or_else(|| Error::server("текст песни: нет downloadUrl"))?;
+        let mut resp = agent().get(url).call()?;
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string()?;
+        if !(200..300).contains(&status) {
+            return Err(Error::server(format!(
+                "текст песни: HTTP {status}: {}",
+                short(&text)
+            )));
+        }
+        Ok(Some(text))
+    }
+
     fn stream_file_info(&self, track_id: &str) -> Result<StreamInfo> {
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -227,15 +285,8 @@ impl Api {
             .to_string();
         // Только mp3: декодер собран без AAC, так бинарник меньше.
         let (quality, codecs, transports) = ("nq", "mp3", "raw");
-        let mut mac = Hmac::<Sha256>::new_from_slice(SIGN_KEY.as_bytes())
-            .map_err(|e| Error::other(e.to_string()))?;
-        mac.update(
-            format!("{ts}{track_id}{quality}{codecs}{transports}")
-                .replace(',', "")
-                .as_bytes(),
-        );
         let mut sign =
-            base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+            sign(&format!("{ts}{track_id}{quality}{codecs}{transports}").replace(',', ""))?;
         // Сервер ждёт подпись без последнего символа ('=').
         sign.pop();
         let v = self.get(
@@ -565,6 +616,14 @@ fn parse_batch(v: &Value, session_id: String) -> Result<WaveBatch> {
 
 /// Заголовок устройства, как у десктопного клиента. uuid и device_id выводятся
 /// из постоянного id устройства, поэтому между запусками не меняются.
+/// Подпись запроса ключом приложения: HMAC-SHA256 в base64.
+fn sign(message: &str) -> Result<String> {
+    let mut mac = Hmac::<Sha256>::new_from_slice(SIGN_KEY.as_bytes())
+        .map_err(|e| Error::other(e.to_string()))?;
+    mac.update(message.as_bytes());
+    Ok(base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
+}
+
 fn device_header() -> &'static str {
     static HEADER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HEADER.get_or_init(|| {
