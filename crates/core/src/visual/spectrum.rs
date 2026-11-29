@@ -20,6 +20,10 @@ const KNEE: f32 = 200.0;
 /// Громкость в дБ, которая соответствует пустой и полной полоске.
 const DB_FLOOR: f32 = -64.0;
 const DB_CEIL: f32 = -14.0;
+/// Вверх полоска идёт быстро: за кадр проходит долю `dt · RISE` пути к цели.
+const RISE: f32 = 30.0;
+/// Вниз — плавно: столько своих высот в секунду.
+const FALL: f32 = 1.6;
 
 /// Полоска: бины FFT `lo..hi` и наклон в дБ.
 #[derive(Clone, Copy)]
@@ -32,13 +36,15 @@ struct Band {
 /// Считает высоты полосок (0..1) из последних семплов. Живёт в потоке интерфейса.
 pub(crate) struct Spectrum {
     fft: Arc<dyn RealToComplex<f32>>,
+    /// Окно Ханна: убирает «звон» на краях куска.
     window: Vec<f32>,
     input: Vec<f32>,
     output: Vec<Complex<f32>>,
     scratch: Vec<Complex<f32>>,
-    /// Разметка полос для текущей частоты дискретизации.
+    /// Разметка полос и частота дискретизации, для которой она посчитана.
     bands: Vec<Band>,
     bands_rate: u32,
+    /// Куда тянутся полоски и где они сейчас.
     targets: Vec<f32>,
     levels: Vec<f32>,
 }
@@ -46,7 +52,6 @@ pub(crate) struct Spectrum {
 impl Spectrum {
     pub(crate) fn new(bars: usize) -> Self {
         let fft = RealFftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
-        // Окно Ханна: убирает «звон» на краях куска.
         let window = (0..FFT_SIZE)
             .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / FFT_SIZE as f32).cos())
             .collect();
@@ -105,12 +110,11 @@ impl Spectrum {
     /// Сдвинуть полоски к целям за `dt` секунд. Сглаживание считается по времени,
     /// поэтому на любой частоте кадров полоски двигаются одинаково.
     pub(crate) fn smooth(&mut self, dt: f32) {
-        // Вверх быстро, вниз плавно.
         for (level, &target) in self.levels.iter_mut().zip(&self.targets) {
             if target > *level {
-                *level += (target - *level) * (dt * 30.0).min(1.0);
+                *level += (target - *level) * (dt * RISE).min(1.0);
             } else {
-                *level = (*level - dt * 1.6).max(target);
+                *level = (*level - dt * FALL).max(target);
             }
         }
     }

@@ -19,15 +19,10 @@ mod wave;
 pub use analysis::Analysis;
 pub use scene::{Fills, Paint, Scene, Shape, Strokes};
 
-/// Высота «точки покоя»: гребёнка видна, даже когда звука нет.
-const REST: f32 = 2.0;
-/// Непрозрачность гребёнки покоя и всего, что застыло на паузе.
-const DIM: f32 = 0.35;
-
 /// Эффект визуализатора.
 pub trait Effect {
     /// Сдвинуть анимацию на `dt` секунд по свежему разбору звука. Эффекту без своего
-    /// состояния хватает того, что есть в [`Analysis`], и делать тут нечего.
+    /// состояния делать тут нечего.
     fn update(&mut self, _analysis: &Analysis, _dt: f32) {}
 
     /// Сложить в `out` фигуры кадра размером `w`×`h` пикселей; все они должны лежать
@@ -111,8 +106,8 @@ mod tests {
     use super::testing::{RATE, Rig, kicks, noise};
     use super::*;
 
-    /// Громче полной шкалы: бочка, тон и шум вместе. Всё, что может вытолкнуть фигуру
-    /// за край, здесь есть.
+    /// Громче полной шкалы: бочка, тон и шум вместе — всё, что может вытолкнуть фигуру
+    /// за край.
     fn loud(t: usize) -> f32 {
         kicks(t) + 0.4 * (TAU * 330.0 * t as f32 / RATE as f32).sin() + 0.3 * noise(t)
     }
@@ -160,7 +155,7 @@ mod tests {
             assert_eq!(kind.next().previous(), kind);
             assert_eq!(EffectKind::from_id(kind.id()), Some(kind));
         }
-        // Эффекты прежнего плеера: в настройках они могли остаться.
+        // Незнакомое имя из настроек — не эффект.
         assert_eq!(EffectKind::from_id("bars"), None);
     }
 
@@ -169,9 +164,8 @@ mod tests {
         let mut rig = Rig::new();
         let mut effects = EffectKind::ALL.map(|k| (k, k.build()));
         let mut scene = Scene::default();
-        // Две секунды громкого звука, две — одной бочки (искры летят и с пустых
-        // полосок), потом секунда тишины, пока всё опадает. Размеры — как в окне,
-        // уже и выше.
+        // Две секунды громкого звука, две — одной бочки, потом секунда тишины, пока
+        // всё опадает. Размеры — как в карточке, ниже, уже и шире.
         for frame in 0..310 {
             let dt = match frame {
                 0..125 => rig.play(loud),
@@ -180,7 +174,7 @@ mod tests {
             };
             for (kind, effect) in &mut effects {
                 effect.update(&rig.analysis, dt);
-                for (w, h) in [(412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
+                for (w, h) in [(408.0, 100.0), (412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
                     scene.clear();
                     effect.draw(&rig.analysis, w, h, false, &mut scene);
                     let bad = outside(&scene, w, h);

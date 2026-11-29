@@ -17,7 +17,8 @@ const DEPTH: usize = 6;
 const LAYERS: [(usize, f32); 3] = [(6, 16.0), (3, 8.0), (0, 0.0)];
 /// Выше этой доли своей высоты кривая не поднимается: над ней остаётся небо.
 const REACH: f32 = 0.9;
-/// Ниже этого кривая не опускается: в тишине видна ровная линия.
+/// Ниже этого (пикселей над низом слоя) кривая не опускается: в тишине видна ровная
+/// линия.
 const FLOOR: f32 = 1.5;
 /// Ближняя кривая и дальние: непрозрачность заливки и линии, толщина линии.
 const FRONT: Tone = Tone {
@@ -72,31 +73,6 @@ impl Silhouette {
     }
 }
 
-/// Полоски спектра — в точки кривой: каждая точка — среднее своих полосок.
-fn resample(bars: &[f32]) -> [f32; POINTS] {
-    let n = bars.len();
-    let mut out = [0.0; POINTS];
-    if n == 0 {
-        return out;
-    }
-    for (j, v) in out.iter_mut().enumerate() {
-        let from = j * n / POINTS;
-        // Полосок меньше, чем точек: точке достаётся хотя бы одна.
-        let to = ((j + 1) * n / POINTS).clamp(from + 1, n);
-        let part = &bars[from..to];
-        *v = part.iter().sum::<f32>() / part.len() as f32;
-    }
-    out
-}
-
-/// Опоры гладкой кривой через высоты `ys` (в пикселях), от `x0` до `x1`: кривую по
-/// ним, как `quadraticCurveTo` по серединам в прототипе, проводит интерфейс
-/// ([`crate::visual::Shape::smooth`]).
-fn ridge(ys: [f32; POINTS], x0: f32, x1: f32) -> impl Iterator<Item = [f32; 2]> {
-    let step = (x1 - x0) / (POINTS - 1) as f32;
-    (0..POINTS).map(move |j| [x0 + j as f32 * step, ys[j]])
-}
-
 impl Effect for Silhouette {
     fn update(&mut self, a: &Analysis, dt: f32) {
         self.since += dt;
@@ -127,7 +103,7 @@ impl Effect for Silhouette {
                 continue;
             }
             let ys =
-                values.map(|v| (h - lift - (v.clamp(0.0, 1.0) * room * REACH).max(FLOOR)).max(pad));
+                values.map(|v| (room - (v.clamp(0.0, 1.0) * room * REACH).max(FLOOR)).max(pad));
             let (x0, x1) = (pad, w - pad);
             // Заливка — до самых краёв холста, хотя линия от них отступает.
             out.fill(dim * tone.fill).smooth_area(
@@ -145,6 +121,30 @@ impl Effect for Silhouette {
     fn settled(&self) -> bool {
         self.history.iter().flatten().all(|&v| v == 0.0)
     }
+}
+
+/// Полоски спектра — в точки кривой: каждая точка — среднее своих полосок.
+fn resample(bars: &[f32]) -> [f32; POINTS] {
+    let n = bars.len();
+    let mut out = [0.0; POINTS];
+    if n == 0 {
+        return out;
+    }
+    for (j, v) in out.iter_mut().enumerate() {
+        let from = j * n / POINTS;
+        // Полосок меньше, чем точек: точке достаётся хотя бы одна.
+        let to = ((j + 1) * n / POINTS).clamp(from + 1, n);
+        let part = &bars[from..to];
+        *v = part.iter().sum::<f32>() / part.len() as f32;
+    }
+    out
+}
+
+/// Опоры кривой: высоты `ys` в пикселях, поровну от `x0` до `x1`. Саму кривую по
+/// ним проводит интерфейс ([`Shape::smooth`](super::Shape::smooth)).
+fn ridge(ys: [f32; POINTS], x0: f32, x1: f32) -> impl Iterator<Item = [f32; 2]> {
+    let step = (x1 - x0) / (POINTS - 1) as f32;
+    (0..POINTS).map(move |j| [x0 + j as f32 * step, ys[j]])
 }
 
 #[cfg(test)]

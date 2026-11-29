@@ -1,12 +1,19 @@
-//! Клавиша-«чип»: так карточка показывает клавиши и сочетания — в палитре
-//! и на экране входа.
+//! Клавиша-«чип»: так карточка показывает клавиши и сочетания — в палитре, на экране
+//! входа и на стартовом экране.
 
 use gpui_kit::*;
 
 use crate::look::{REST, TEXT};
 
+const BORDER: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 0.09,
+};
+
 /// Чип с одной клавишей: `key("Ctrl")`, `key("K")`. Сочетание — несколько чипов подряд
-/// с зазором 4 пикселя (см. [`keys`]).
+/// (см. [`keys`]).
 pub fn key(text: impl Into<SharedString>) -> Div {
     div()
         .flex_none()
@@ -15,12 +22,7 @@ pub fn key(text: impl Into<SharedString>) -> Div {
         .rounded(px(5.))
         .bg(REST)
         .border_1()
-        .border_color(Rgba {
-            r: 1.0,
-            g: 1.0,
-            b: 1.0,
-            a: 0.09,
-        })
+        .border_color(BORDER)
         .text_size(px(11.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(TEXT)

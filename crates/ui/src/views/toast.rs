@@ -13,6 +13,7 @@ const SHOWN: Duration = Duration::from_millis(1400);
 const BAR_W: f32 = 70.0;
 const BAR_H: f32 = 4.0;
 
+/// Что в подсказке.
 enum What {
     Text(&'static str),
     /// Громкость от 0 до 1: подпись и полоска.
@@ -79,20 +80,7 @@ impl Render for Toast {
                 What::Text(text) => pill.child(text),
                 What::Volume(level) => pill
                     .child(format!("Громкость {:.0}%", level * 100.0))
-                    .child(
-                        div()
-                            .w(px(BAR_W))
-                            .h(px(BAR_H))
-                            .rounded(px(BAR_H / 2.0))
-                            .bg(TRACK)
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(px(BAR_W * level.clamp(0.0, 1.0)))
-                                    .rounded(px(BAR_H / 2.0))
-                                    .bg(cx.global::<Look>().accent()),
-                            ),
-                    ),
+                    .child(volume_bar(level, cx.global::<Look>().accent())),
             }
         });
         div()
@@ -102,4 +90,20 @@ impl Render for Toast {
             .items_center()
             .children(pill)
     }
+}
+
+/// Полоска громкости, закрашенная акцентом на долю `level`.
+fn volume_bar(level: f32, accent: Rgba) -> Div {
+    div()
+        .w(px(BAR_W))
+        .h(px(BAR_H))
+        .rounded(px(BAR_H / 2.0))
+        .bg(TRACK)
+        .child(
+            div()
+                .h_full()
+                .w(px(BAR_W * level.clamp(0.0, 1.0)))
+                .rounded(px(BAR_H / 2.0))
+                .bg(accent),
+        )
 }

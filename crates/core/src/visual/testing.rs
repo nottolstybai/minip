@@ -7,9 +7,11 @@ use super::Analysis;
 use crate::audio::SampleRing;
 
 pub(crate) const RATE: u32 = 44_100;
-const FRAME: Duration = Duration::from_millis(16);
-/// Семплов за кадр: столько звуковая карта успевает отыграть за 16 мс.
-const PER_FRAME: usize = RATE as usize * 16 / 1000;
+/// Кадр, миллисекунды.
+const FRAME_MS: u64 = 16;
+const FRAME: Duration = Duration::from_millis(FRAME_MS);
+/// Семплов за кадр: столько звуковая карта успевает отыграть за кадр.
+const PER_FRAME: usize = RATE as usize * FRAME_MS as usize / 1000;
 
 /// Кольцо и разбор звука, по кадру за шаг. Перед кадром со звуком в кольцо приходят
 /// его семплы — как от звуковой карты, только время подменное.
@@ -57,15 +59,11 @@ impl Rig {
     }
 }
 
-/// Бочка каждые полсекунды (120 ударов в минуту).
+/// Бочка каждые полсекунды (120 ударов в минуту): тон, который за 0,1 с падает
+/// со 110 до 50 Гц и затухает. Поверх — тихая «тарелка», чтобы в остальном спектре
+/// тоже что-то было.
 pub(crate) fn kicks(t: usize) -> f32 {
-    kick(t, 0.5)
-}
-
-/// Бочка каждые `period` секунд: тон, который за 0,1 с падает со 110 до 50 Гц
-/// и затухает. Поверх — тихая «тарелка», чтобы в остальном спектре тоже что-то было.
-pub(crate) fn kick(t: usize, period: f32) -> f32 {
-    let s = (t as f32 / RATE as f32) % period;
+    let s = (t as f32 / RATE as f32) % 0.5;
     let phase = TAU * (50.0 * s + 60.0 * 0.1 * (1.0 - (-s / 0.1).exp()));
     0.8 * (-s / 0.08).exp() * phase.sin() + 0.05 * noise(t)
 }

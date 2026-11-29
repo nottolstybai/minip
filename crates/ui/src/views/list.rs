@@ -18,7 +18,7 @@ const SELECTED: Rgba = Rgba {
 };
 /// Непрозрачность фона списка: под ним виден приглушённый визуализатор.
 const GLASS: f32 = 0.88;
-/// Строка: наименьшая высота и отступы.
+/// Наименьшая высота строки.
 const ROW_HEIGHT: f32 = 42.0;
 /// Плитка значка слева и сам значок.
 const TILE: f32 = 30.0;
@@ -245,26 +245,13 @@ impl Render for List {
         let mut children = Vec::with_capacity(self.items.len());
         for (at, item) in self.items.iter().enumerate() {
             let el = match item {
-                Item::Header(_) => div()
-                    .flex_none()
-                    .pt(px(8.))
-                    .px(px(10.))
-                    .pb(px(3.))
-                    .text_size(px(11.))
-                    .text_color(DIM)
-                    .truncate()
-                    .child(self.caps[at].clone()),
+                Item::Header(_) => header(self.caps[at].clone()),
                 Item::Row(row) => {
                     let el = self.row(row, number, accent, cx);
                     number += 1;
                     el
                 }
-                Item::Note(text) => div()
-                    .flex_none()
-                    .py(px(14.))
-                    .px(px(10.))
-                    .text_color(DIM)
-                    .child(text.clone()),
+                Item::Note(text) => note(text.clone()),
             };
             children.push(el);
         }
@@ -279,12 +266,32 @@ impl Render for List {
             .gap(px(2.))
             // 6 — отступ области списка, 2 — самого списка (`.c-list` и `.list`
             // в прототипе).
-            .pt(px(8.))
-            .px(px(8.))
-            .pb(px(8.))
+            .p(px(8.))
             .text_size(px(15.))
             .children(children)
     }
+}
+
+/// Заголовок группы, уже прописными.
+fn header(caps: SharedString) -> Div {
+    div()
+        .flex_none()
+        .pt(px(8.))
+        .px(px(10.))
+        .pb(px(3.))
+        .text_size(px(11.))
+        .text_color(DIM)
+        .truncate()
+        .child(caps)
+}
+
+fn note(text: SharedString) -> Div {
+    div()
+        .flex_none()
+        .py(px(14.))
+        .px(px(10.))
+        .text_color(DIM)
+        .child(text)
 }
 
 /// Где в `items` лежит каждая строка.
