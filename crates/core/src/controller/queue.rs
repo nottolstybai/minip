@@ -108,6 +108,7 @@ impl Queue {
         self.pos
     }
 
+    /// Встать на это место порядка игры; за край — не уходит.
     pub fn set_pos(&mut self, pos: usize) {
         if pos < self.order.len() {
             self.pos = Some(pos);
@@ -172,7 +173,7 @@ impl Rng {
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
 
-    /// Число от 0 до `n` (не включая).
+    /// Число от 0 до `n` (не включая); `n` больше нуля.
     pub fn below(&mut self, n: usize) -> usize {
         (self.next() % n as u64) as usize
     }
@@ -214,25 +215,24 @@ mod tests {
         }
     }
 
-    fn ids(q: &Queue) -> Vec<String> {
-        q.in_order().map(|t| t.id.clone()).collect()
+    /// Треки с id от 0 до `n` (не включая).
+    fn numbered(n: usize) -> Vec<Track> {
+        (0..n).map(|i| track(&i.to_string())).collect()
     }
 
-    fn search(n: usize) -> Vec<Track> {
-        (0..n).map(|i| track(&i.to_string())).collect()
+    fn found() -> Source {
+        Source::Search { query: "x".into() }
+    }
+
+    fn ids(q: &Queue) -> Vec<String> {
+        q.in_order().map(|t| t.id.clone()).collect()
     }
 
     #[test]
     fn shuffle_keeps_the_current_track_and_permutes_the_rest() {
         let mut q = Queue::default();
         let mut rng = Rng::new(7);
-        q.replace(
-            search(10),
-            Source::Search { query: "x".into() },
-            3,
-            false,
-            &mut rng,
-        );
+        q.replace(numbered(10), found(), 3, false, &mut rng);
         q.shuffle(&mut rng);
         assert_eq!(q.current().unwrap().id, "3");
         assert_eq!(q.pos(), Some(0));
@@ -247,13 +247,7 @@ mod tests {
     fn unshuffle_returns_the_order_and_stays_on_the_track() {
         let mut q = Queue::default();
         let mut rng = Rng::new(7);
-        q.replace(
-            search(10),
-            Source::Search { query: "x".into() },
-            0,
-            true,
-            &mut rng,
-        );
+        q.replace(numbered(10), found(), 0, true, &mut rng);
         q.set_pos(4);
         let playing = q.current().unwrap().id.clone();
         q.unshuffle();
@@ -265,13 +259,7 @@ mod tests {
     #[test]
     fn replace_with_shuffle_starts_with_the_chosen_track() {
         let mut q = Queue::default();
-        q.replace(
-            search(8),
-            Source::Search { query: "x".into() },
-            5,
-            true,
-            &mut Rng::new(1),
-        );
+        q.replace(numbered(8), found(), 5, true, &mut Rng::new(1));
         assert_eq!(q.current().unwrap().id, "5");
         assert_eq!(q.pos(), Some(0));
         assert_eq!(q.left(), 7);
@@ -281,7 +269,7 @@ mod tests {
     fn the_wave_is_never_shuffled_and_grows_in_order() {
         let mut q = Queue::default();
         let mut rng = Rng::new(3);
-        q.replace(search(3), Source::Wave, 0, true, &mut rng);
+        q.replace(numbered(3), Source::Wave, 0, true, &mut rng);
         q.shuffle(&mut rng);
         assert_eq!(ids(&q), ["0", "1", "2"]);
         q.extend(vec![track("3"), track("4")]);
@@ -293,13 +281,7 @@ mod tests {
     fn the_same_seed_gives_the_same_order() {
         let order = |seed| {
             let mut q = Queue::default();
-            q.replace(
-                search(12),
-                Source::Search { query: "x".into() },
-                0,
-                true,
-                &mut Rng::new(seed),
-            );
+            q.replace(numbered(12), found(), 0, true, &mut Rng::new(seed));
             ids(&q)
         };
         assert_eq!(order(42), order(42));
@@ -309,13 +291,7 @@ mod tests {
     #[test]
     fn end_and_next_follow_the_play_order() {
         let mut q = Queue::default();
-        q.replace(
-            search(2),
-            Source::Search { query: "x".into() },
-            0,
-            false,
-            &mut Rng::new(1),
-        );
+        q.replace(numbered(2), found(), 0, false, &mut Rng::new(1));
         assert!(q.has_next());
         assert!(!q.at_end());
         q.set_pos(1);

@@ -77,12 +77,13 @@ impl Audio for Player {
 pub trait Store {
     fn save_token(&mut self, token: &SavedToken) -> Result<()>;
     fn clear_token(&mut self);
+    /// Громкость и перемешивание.
     fn save_playback(&mut self, volume: f32, shuffle: bool) -> Result<()>;
 }
 
-/// Хранилище в папке настроек.
+/// Хранилище в папке настроек. В файле меняются только свои поля.
 pub struct ConfigStore {
-    /// Настройки, с которыми работаем: в файле меняем только свои поля.
+    /// Настройки, с которыми плеер работает: они пишутся, если файл испорчен.
     settings: Settings,
 }
 

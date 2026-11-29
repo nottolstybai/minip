@@ -1,5 +1,5 @@
-//! Контроллер плеера: вход, очередь, «Моя волна», поиск, воспроизведение,
-//! громкость, перемешивание — всё, что плеер знает и умеет, без окна.
+//! Контроллер плеера: всё, что плеер знает и умеет, без окна. Вход, очередь,
+//! «Моя волна», поиск, коллекция, текст песни, громкость, перемешивание.
 //!
 //! Машина состояний без ввода-вывода. Интерфейс (хост) передаёт входы
 //! ([`Controller::apply`]) и забирает последствия ([`Controller::flush`]): фоновые
@@ -45,9 +45,16 @@ const PREV_RESTARTS_AFTER: Duration = Duration::from_secs(3);
 const DEBOUNCE: Duration = Duration::from_millis(300);
 /// Сервер просит спрашивать про код реже: на столько (RFC 8628).
 const SLOW_DOWN: Duration = Duration::from_secs(5);
-/// Пропавшее звуковое устройство: сколько раз и как часто пробовать открыть.
+/// Сколько раз пробовать открыть пропавшее звуковое устройство.
 const DEVICE_RETRIES: u8 = 5;
+/// Через сколько пробовать снова.
 const DEVICE_RETRY: Duration = Duration::from_secs(2);
+/// Волна просит следующий пакет, когда после текущего трека осталось меньше стольких.
+const WAVE_REFILL: usize = 2;
+/// Сколько последних треков отдать серверу с просьбой о пакете: он подбирает с их учётом.
+const WAVE_RECENT: usize = 5;
+/// Сторона обложки трека, пикселей.
+const COVER_SIZE: u32 = 200;
 /// Громкость и перемешивание сохраняются после паузы в изменениях, а не на каждый шаг.
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// Вход продлевается при запуске, если до конца срока меньше этого (секунды).
@@ -187,12 +194,14 @@ pub struct Controller<A: Audio = Player> {
     /// Вход продлевается: отказы сервера ждут нового токена, а не выводят из аккаунта.
     renewing: bool,
     login: Login,
+    /// Номер кода входа: ответы и таймеры прошлого кода отбрасываются.
     login_seq: u64,
     account: Option<Account>,
 
     audio: Option<A>,
     /// Номер открытия устройства: сообщения о потере старого отбрасываются.
     device_seq: u64,
+    /// Сколько ещё раз пробовать открыть пропавшее устройство.
     device_retries: u8,
     /// Откуда и в каком состоянии продолжить трек, когда устройство откроется заново.
     resume: Option<Start>,
@@ -211,14 +220,18 @@ pub struct Controller<A: Audio = Player> {
     wave_seq: u64,
 
     search: Search,
+    /// Номер поиска: ответ и таймер паузы в печати для прошлого запроса отбрасываются.
     search_seq: u64,
 
-    /// Id лайкнутых и дизлайкнутых треков (без альбома).
+    /// Лайкнутые треки: id без альбома.
     liked: HashSet<String>,
+    /// Дизлайкнутые треки: id без альбома.
     disliked: HashSet<String>,
-    /// Номер отметки: растёт с каждым лайком и дизлайком.
+    /// Номер отметки: растёт с каждым лайком и дизлайком. Неудачу откатывает
+    /// только ответ на последнюю отметку.
     rate_seq: u64,
     own: Own,
+    /// Номер загрузки своих плейлистов: ответы прошлой и её обложки отбрасываются.
     own_seq: u64,
     /// Номер запроса «Мне нравится» или плейлиста: ответ на старый не играет,
     /// если с тех пор запустили что-то другое.
@@ -233,6 +246,7 @@ pub struct Controller<A: Audio = Player> {
 
     volume: f32,
     shuffle: bool,
+    /// Номер изменения громкости или перемешивания: сохраняет только таймер последнего.
     settings_seq: u64,
     rng: Rng,
 }
@@ -324,18 +338,15 @@ impl<A: Audio> Controller<A> {
     }
 
     fn command(&mut self, c: Command) {
-        use Playback::*;
         match c {
             Command::Toggle => self.toggle(),
             // Windows шлёт «играть» или «пауза» по тому, что показано в её панели.
-            Command::Play if matches!(self.playback, Paused | Idle) => self.toggle(),
-            Command::Pause if self.playback == Playing => self.toggle(),
-            Command::Play | Command::Pause => {}
-            Command::Next if self.queue.pos().is_some() => {
-                self.wave_skipped();
-                self.advance();
+            Command::Play if matches!(self.playback, Playback::Paused | Playback::Idle) => {
+                self.toggle();
             }
-            Command::Next => {}
+            Command::Pause if self.playback == Playback::Playing => self.toggle(),
+            Command::Play | Command::Pause => {}
+            Command::Next => self.skip(),
             Command::Prev => self.prev(),
             Command::SeekTo(at) => self.seek(at),
             Command::SeekBy(secs) => self.seek_by(secs),
@@ -344,10 +355,7 @@ impl<A: Audio> Controller<A> {
             Command::ToggleShuffle => self.toggle_shuffle(),
             Command::StartWave => self.start_wave(),
             Command::SetQuery(q) => self.set_query(q),
-            Command::SearchNow => {
-                self.search_seq += 1;
-                self.run_search();
-            }
+            Command::SearchNow => self.search_now(),
             Command::PlayResult(i) => self.play_result(i),
             Command::ToggleLike => self.toggle_like(),
             Command::Dislike => self.dislike(),
@@ -409,11 +417,7 @@ impl<A: Audio> Controller<A> {
             Timer::CodeExpired(seq) => self.code_expired(seq),
             Timer::Debounce(seq) if seq == self.search_seq => self.run_search(),
             Timer::DeviceRetry(seq) if seq == self.device_seq => self.reopen(),
-            Timer::SaveSettings(seq) if seq == self.settings_seq => {
-                if let Err(e) = self.store.save_playback(self.volume, self.shuffle) {
-                    self.log(e);
-                }
-            }
+            Timer::SaveSettings(seq) if seq == self.settings_seq => self.save_settings(),
             Timer::Debounce(_) | Timer::DeviceRetry(_) | Timer::SaveSettings(_) => {}
         }
     }
@@ -521,7 +525,9 @@ impl<A: Audio> Controller<A> {
 
     /// Что показать в медиапанели системы; None — убрать плеер из неё.
     pub fn media(&self) -> Option<Media<'_>> {
-        self.api.as_ref()?;
+        if !self.signed_in() {
+            return None;
+        }
         Some(Media {
             track: self.queue.current()?,
             playing: self.playback == Playback::Playing,
@@ -585,13 +591,12 @@ impl<A: Audio> Controller<A> {
         self.refresh = None;
         self.renewing = false;
         self.account = None;
-        self.ticket.0 += 1;
-        self.wave_seq += 1;
-        self.search_seq += 1;
+
         self.wave = None;
         self.wave_starting = false;
-        self.resume = None;
+        self.wave_seq += 1;
         self.search = Search::default();
+        self.search_seq += 1;
         // Коллекция — чужая для следующего входа; ответы на её запросы
         // отбрасываются по api_seq и номерам ниже.
         self.liked.clear();
@@ -602,10 +607,13 @@ impl<A: Audio> Controller<A> {
         self.play_seq += 1;
         self.lyrics = None;
         self.lyrics_seq += 1;
+
         if let Some(a) = &self.audio {
             a.stop();
         }
+        self.ticket.0 += 1;
         self.playback = Playback::Idle;
+        self.resume = None;
         self.queue.clear();
         self.held = Duration::ZERO;
         self.cover = None;
@@ -633,6 +641,8 @@ impl<A: Audio> Controller<A> {
             self.login.code = None;
         }
     }
+
+    // ——— Окно, громкость, перемешивание ———
 
     fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
@@ -662,8 +672,7 @@ impl<A: Audio> Controller<A> {
         self.save_later();
     }
 
-    /// Перемешать очередь или вернуть порядок. В волне команда ничего не делает —
-    /// интерфейс заранее спрашивает `can_shuffle` и объясняет почему.
+    /// Перемешать очередь или вернуть порядок; в волне — ничего (см. [`Self::can_shuffle`]).
     fn toggle_shuffle(&mut self) {
         if !self.can_shuffle() {
             return;
@@ -681,5 +690,11 @@ impl<A: Audio> Controller<A> {
     fn save_later(&mut self) {
         self.settings_seq += 1;
         self.after(SAVE_AFTER, Timer::SaveSettings(self.settings_seq));
+    }
+
+    fn save_settings(&mut self) {
+        if let Err(e) = self.store.save_playback(self.volume, self.shuffle) {
+            self.log(e);
+        }
     }
 }

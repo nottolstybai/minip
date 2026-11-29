@@ -107,7 +107,7 @@ pub enum Done<T = Loaded> {
     /// Лайкнутые и дизлайкнутые треки (полные id).
     Ratings(u64, Result<(Vec<String>, Vec<String>)>),
     /// Сервер ответил на лайк или дизлайк. `rate` — номер отметки: откатывать
-    /// неудачу можно, только если после неё трек не отмечали снова.
+    /// неудачу можно, только если после неё ничего не отмечали.
     Rated {
         seq: u64,
         rate: u64,
@@ -117,7 +117,7 @@ pub enum Done<T = Loaded> {
         result: Result<()>,
     },
     Playlists(u64, Result<Vec<Playlist>>),
-    /// Обложка плейлиста с этим `kind`.
+    /// Обложка плейлиста: номер загрузки списка, `kind` плейлиста.
     PlaylistCover(u64, u64, Result<Arc<Cover>>),
     /// Треки «Мне нравится» или плейлиста — новая очередь.
     Collection(u64, Source, Result<Vec<Track>>),
@@ -266,26 +266,6 @@ pub enum Job {
     },
 }
 
-/// Сходить на сервер, чтобы отметка трека стала `to`. Прежнюю противоположную
-/// снимаем явно: сервер может держать лайк и дизлайк одновременно.
-fn rate(api: &Api, uid: &str, track: &Track, from: Rating, to: Rating) -> Result<()> {
-    match (from, to) {
-        (Rating::Disliked, Rating::Liked) => {
-            api.dislike(uid, track, false)?;
-            api.like(uid, track, true)
-        }
-        (Rating::Liked, Rating::Disliked) => {
-            api.like(uid, track, false)?;
-            api.dislike(uid, track, true)
-        }
-        (_, Rating::Liked) => api.like(uid, track, true),
-        (_, Rating::Disliked) => api.dislike(uid, track, true),
-        (Rating::Liked, Rating::None) => api.like(uid, track, false),
-        (Rating::Disliked, Rating::None) => api.dislike(uid, track, false),
-        (Rating::None, Rating::None) => Ok(()),
-    }
-}
-
 impl Job {
     /// Сделать работу: сеть, раскрытие трека. Блокирует, звать в фоновом потоке.
     pub fn run(self) -> Done {
@@ -318,11 +298,11 @@ impl Job {
             Job::Ratings { seq, api, uid } => Done::Ratings(
                 seq,
                 api.liked_ids(&uid)
-                    .and_then(|l| Ok((l, api.disliked_ids(&uid)?))),
+                    .and_then(|liked| api.disliked_ids(&uid).map(|disliked| (liked, disliked))),
             ),
             Job::Rate {
                 seq,
-                rate: r,
+                rate,
                 api,
                 uid,
                 track,
@@ -330,8 +310,8 @@ impl Job {
                 to,
             } => Done::Rated {
                 seq,
-                rate: r,
-                result: rate(&api, &uid, &track, from, to),
+                rate,
+                result: rate_on_server(&api, &uid, &track, from, to),
                 track_id: track.id,
                 from,
             },
@@ -449,5 +429,25 @@ impl Effects {
             && self.timers.is_empty()
             && self.log.is_empty()
             && self.changed.is_empty()
+    }
+}
+
+/// Сходить на сервер, чтобы отметка трека стала `to`. Прежнюю противоположную
+/// снимаем явно: сервер может держать лайк и дизлайк одновременно.
+fn rate_on_server(api: &Api, uid: &str, track: &Track, from: Rating, to: Rating) -> Result<()> {
+    match (from, to) {
+        (Rating::Disliked, Rating::Liked) => {
+            api.dislike(uid, track, false)?;
+            api.like(uid, track, true)
+        }
+        (Rating::Liked, Rating::Disliked) => {
+            api.like(uid, track, false)?;
+            api.dislike(uid, track, true)
+        }
+        (_, Rating::Liked) => api.like(uid, track, true),
+        (_, Rating::Disliked) => api.dislike(uid, track, true),
+        (Rating::Liked, Rating::None) => api.like(uid, track, false),
+        (Rating::Disliked, Rating::None) => api.dislike(uid, track, false),
+        (Rating::None, Rating::None) => Ok(()),
     }
 }
