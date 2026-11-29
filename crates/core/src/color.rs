@@ -22,6 +22,7 @@ pub fn hsl([r, g, b]: [f32; 3]) -> (f32, f32, f32) {
     (hue(r, g, b, max, d), s, l)
 }
 
+/// Из HSL в sRGB. Оттенок — в градусах, любой: приводится к 0..360.
 pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [f32; 3] {
     let h = h.rem_euclid(360.0);
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -47,6 +48,7 @@ pub fn mix_hsl(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     hsl_to_rgb(h1 + dh * t, s1 + (s2 - s1) * t, l1 + (l2 - l1) * t)
 }
 
+/// Оттенок (0..360) по каналам, их максимуму `max` и размаху `d`.
 fn hue(r: f32, g: f32, b: f32, max: f32, d: f32) -> f32 {
     if d == 0.0 {
         return 0.0;

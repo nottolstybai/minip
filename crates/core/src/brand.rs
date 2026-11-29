@@ -1,5 +1,6 @@
-//! Иконка приложения. Один рисунок для трея, окна и файла .exe (assets/icon.ico
-//! генерируется из него же примером `make-icon`).
+//! Иконка приложения. Один рисунок для трея, окна и файла .exe: файлы значков
+//! (`crates/ui/assets/icon.ico`, `icon.icns`, `docs/icon.png`) пишет из него пример
+//! `make-icon`.
 //!
 //! «Матрица»: тёмный скруглённый квадрат, на нём столбики из янтарных точек
 //! разной высоты, над ними — погасшие точки. Это эквалайзер карточки.
@@ -47,7 +48,6 @@ pub fn icon(size: u32) -> Vec<u8> {
                     }
                 }
             }
-            let n = (SS * SS) as f32;
             for c in color {
                 rgba.push(if cover > 0.0 {
                     (c / cover).round() as u8
@@ -55,7 +55,7 @@ pub fn icon(size: u32) -> Vec<u8> {
                     0
                 });
             }
-            rgba.push((cover / n * 255.0).round() as u8);
+            rgba.push((cover / (SS * SS) as f32 * 255.0).round() as u8);
         }
     }
     rgba

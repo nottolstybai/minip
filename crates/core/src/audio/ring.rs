@@ -12,10 +12,12 @@ const STALE: Duration = Duration::from_millis(80);
 
 struct Ring {
     data: Vec<f32>,
+    /// Куда ляжет следующий семпл.
     write: usize,
     /// Сколько семплов записано всего: по нему видно, пришло ли новое.
     written: u64,
     sample_rate: u32,
+    /// Когда пришли последние семплы.
     updated: Option<Instant>,
 }
 

@@ -9,7 +9,7 @@
 //! cargo run -p minip-core --example cli -- likes          — сколько лайков, первые 10
 //! cargo run -p minip-core --example cli -- playlists      — свои плейлисты
 //! cargo run -p minip-core --example cli -- playlist <kind> — треки плейлиста
-//! cargo wrun -p minip-core --example cli -- play [--for 10] [--quiet] кино группа крови
+//! cargo run -p minip-core --example cli -- play [--for 10] [--quiet] кино группа крови
 //!   --quiet: только звук, без спектра и вывода — эталон расхода ресурсов на сам звук.
 //! cargo run -p minip-core --example cli -- ctl [--for N] [--script "wait 5; n; vol 30"] [wave | текст]
 //!   плеер через контроллер ядра — так его водит интерфейс. Команды со stdin или из
@@ -24,7 +24,8 @@ use std::time::{Duration, Instant};
 
 use minip_core::api::Api;
 use minip_core::auth::{self, Poll};
-use minip_core::{Result, config};
+use minip_core::model::Track;
+use minip_core::{Error, Result, config};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,89 +36,14 @@ fn main() -> ExitCode {
             println!("вышел");
             Ok(())
         }
-        Some("me") => api().and_then(|a| {
-            let acc = a.account()?;
-            println!(
-                "{} ({}), uid {}, Плюс: {}",
-                acc.name,
-                acc.login,
-                acc.uid,
-                if acc.has_plus { "есть" } else { "нет" }
-            );
-            Ok(())
-        }),
+        Some("me") => api().and_then(|a| me(&a)),
         Some("lyrics") => api().and_then(|a| lyrics(&a, &args[1..].join(" "))),
-        Some("search") => api().and_then(|a| {
-            for t in a.search(&args[1..].join(" "))?.iter().take(10) {
-                println!(
-                    "{:>10}  {} — {}  [{}:{:02}]",
-                    t.id,
-                    t.artists_line(),
-                    t.title,
-                    t.duration_ms / 60000,
-                    t.duration_ms / 1000 % 60
-                );
-            }
-            Ok(())
-        }),
-        Some("url") => api().and_then(|a| {
-            let s = a.stream(args.get(1).map(String::as_str).unwrap_or_default())?;
-            println!("{} {} кбит/с\n{}", s.codec, s.bitrate_kbps, s.url);
-            Ok(())
-        }),
-        Some("wave") => api().and_then(|a| {
-            let b = a.wave_start()?;
-            println!("сессия {}, пакет {}", b.session_id, b.batch_id);
-            for t in &b.tracks {
-                println!("  {}  {} — {}", t.full_id(), t.artists_line(), t.title);
-            }
-            let queue: Vec<String> = b.tracks.iter().map(|t| t.full_id()).collect();
-            let more = a.wave_more(&b.session_id, &queue)?;
-            println!("ещё пакет {}:", more.batch_id);
-            for t in &more.tracks {
-                println!("  {}  {} — {}", t.full_id(), t.artists_line(), t.title);
-            }
-            Ok(())
-        }),
-        Some("likes") => api().and_then(|a| {
-            let uid = a.account()?.uid;
-            let ids = a.liked_ids(&uid)?;
-            let disliked = a.disliked_ids(&uid)?;
-            println!("лайков: {}, дизлайков: {}", ids.len(), disliked.len());
-            for t in a.tracks(&ids[..ids.len().min(10)])? {
-                print_track(&t);
-            }
-            Ok(())
-        }),
-        Some("playlists") => api().and_then(|a| {
-            let uid = a.account()?.uid;
-            for p in a.playlists(&uid)? {
-                println!(
-                    "{:>6}  {}  ({} треков){}",
-                    p.kind,
-                    p.title,
-                    p.track_count,
-                    if p.cover_uri.is_some() {
-                        ""
-                    } else {
-                        ", без обложки"
-                    }
-                );
-            }
-            Ok(())
-        }),
-        Some("playlist") => api().and_then(|a| {
-            let kind = args.get(1).and_then(|k| k.parse().ok()).ok_or_else(|| {
-                minip_core::Error::other("нужен номер плейлиста: playlist <kind>")
-            })?;
-            let uid = a.account()?.uid;
-            let tracks = a.playlist_tracks(&uid, kind)?;
-            println!("треков: {}", tracks.len());
-            for t in &tracks {
-                print_track(t);
-            }
-            Ok(())
-        }),
+        Some("search") => api().and_then(|a| search(&a, &args[1..].join(" "))),
+        Some("url") => api().and_then(|a| url(&a, args.get(1).map_or("", String::as_str))),
+        Some("wave") => api().and_then(|a| wave(&a)),
+        Some("likes") => api().and_then(|a| likes(&a)),
+        Some("playlists") => api().and_then(|a| playlists(&a)),
+        Some("playlist") => api().and_then(|a| playlist(&a, args.get(1))),
         Some("play") => api().and_then(|a| play(&a, &args[1..])),
         Some("ctl") => ctl::run(&args[1..]),
         _ => {
@@ -138,25 +64,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn print_track(t: &minip_core::model::Track) {
-    println!(
-        "{:>20}  {} — {}  [{}:{:02}]{}",
-        t.full_id(),
-        t.artists_line(),
-        t.title,
-        t.duration_ms / 60000,
-        t.duration_ms / 1000 % 60,
-        if t.available {
-            ""
-        } else {
-            "  недоступен"
-        }
-    );
-}
-
 fn api() -> Result<Api> {
-    let t = config::load_token()
-        .ok_or_else(|| minip_core::Error::auth("нет входа: сначала `login`"))?;
+    let t = config::load_token().ok_or_else(|| Error::auth("нет входа: сначала `login`"))?;
     Ok(Api::new(t.access))
 }
 
@@ -170,19 +79,138 @@ fn login() -> Result<()> {
     loop {
         std::thread::sleep(code.interval);
         match auth::poll(&code) {
-            Poll::SlowDown => code.interval += std::time::Duration::from_secs(5),
+            Poll::SlowDown => code.interval += Duration::from_secs(5),
             Poll::Pending if started.elapsed() < code.expires_in => continue,
-            Poll::Pending => {
-                return Err(minip_core::Error::auth("код истёк, запусти login ещё раз"));
-            }
+            Poll::Pending => return Err(Error::auth("код истёк, запусти login ещё раз")),
             Poll::Done(token) => {
                 config::save_token(&token)?;
                 println!("вошёл, токен сохранён в {}", config::dir().display());
                 return Ok(());
             }
-            Poll::Failed(e) => return Err(minip_core::Error::auth(e)),
+            Poll::Failed(e) => return Err(Error::auth(e)),
         }
     }
+}
+
+fn me(a: &Api) -> Result<()> {
+    let acc = a.account()?;
+    println!(
+        "{} ({}), uid {}, Плюс: {}",
+        acc.name,
+        acc.login,
+        acc.uid,
+        plus(acc.has_plus)
+    );
+    Ok(())
+}
+
+fn search(a: &Api, query: &str) -> Result<()> {
+    for t in a.search(query)?.iter().take(10) {
+        println!(
+            "{:>10}  {} — {}  [{}]",
+            t.id,
+            t.artists_line(),
+            t.title,
+            clock(Duration::from_millis(t.duration_ms))
+        );
+    }
+    Ok(())
+}
+
+fn url(a: &Api, track_id: &str) -> Result<()> {
+    let s = a.stream(track_id)?;
+    println!("{} {} кбит/с\n{}", s.codec, s.bitrate_kbps, s.url);
+    Ok(())
+}
+
+/// Запустить волну и попросить ещё пакет.
+fn wave(a: &Api) -> Result<()> {
+    let b = a.wave_start()?;
+    println!("сессия {}, пакет {}", b.session_id, b.batch_id);
+    print_batch(&b.tracks);
+    let queue: Vec<String> = b.tracks.iter().map(Track::full_id).collect();
+    let more = a.wave_more(&b.session_id, &queue)?;
+    println!("ещё пакет {}:", more.batch_id);
+    print_batch(&more.tracks);
+    Ok(())
+}
+
+fn likes(a: &Api) -> Result<()> {
+    let uid = a.account()?.uid;
+    let ids = a.liked_ids(&uid)?;
+    let disliked = a.disliked_ids(&uid)?;
+    println!("лайков: {}, дизлайков: {}", ids.len(), disliked.len());
+    for t in a.tracks(&ids[..ids.len().min(10)])? {
+        print_track(&t);
+    }
+    Ok(())
+}
+
+fn playlists(a: &Api) -> Result<()> {
+    let uid = a.account()?.uid;
+    for p in a.playlists(&uid)? {
+        let cover = if p.cover_uri.is_some() {
+            ""
+        } else {
+            ", без обложки"
+        };
+        println!(
+            "{:>6}  {}  ({} треков){cover}",
+            p.kind, p.title, p.track_count
+        );
+    }
+    Ok(())
+}
+
+fn playlist(a: &Api, kind: Option<&String>) -> Result<()> {
+    let kind = kind
+        .and_then(|k| k.parse().ok())
+        .ok_or_else(|| Error::other("нужен номер плейлиста: playlist <kind>"))?;
+    let uid = a.account()?.uid;
+    let tracks = a.playlist_tracks(&uid, kind)?;
+    println!("треков: {}", tracks.len());
+    for t in &tracks {
+        print_track(t);
+    }
+    Ok(())
+}
+
+/// Текст песни. `what` — id трека или текст поиска (берётся первый результат).
+fn lyrics(a: &Api, what: &str) -> Result<()> {
+    let id = if what.chars().all(|c| c.is_ascii_digit()) {
+        what.to_string()
+    } else {
+        let Some(t) = a.search(what)?.into_iter().next() else {
+            println!("ничего не нашлось");
+            return Ok(());
+        };
+        println!("{} — {} ({})", t.artists_line(), t.title, t.id);
+        t.id
+    };
+    let Some(l) = a.lyrics(&id)? else {
+        println!("текста нет");
+        return Ok(());
+    };
+    println!(
+        "{}",
+        if l.synced() {
+            "с отметками времени"
+        } else {
+            "без отметок времени"
+        }
+    );
+    for line in &l.lines {
+        match line.at {
+            Some(at) => println!(
+                "{:>2}:{:05.2}  {}",
+                at.as_secs() / 60,
+                at.as_secs_f32() % 60.0,
+                line.text
+            ),
+            None => println!("{}", line.text),
+        }
+    }
+    Ok(())
 }
 
 /// Сыграть первый найденный трек и рисовать спектр в терминале.
@@ -191,12 +219,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--for" => {
-                limit = it
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .map(Duration::from_secs)
-            }
+            "--for" => limit = seconds(it.next()),
             "--quiet" => quiet = true,
             w => words.push(w),
         }
@@ -206,7 +229,7 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
         .search(&query)?
         .into_iter()
         .find(|t| t.available)
-        .ok_or_else(|| minip_core::Error::other("ничего не нашлось"))?;
+        .ok_or_else(|| Error::other("ничего не нашлось"))?;
     let stream = api.stream(&track.id)?;
     println!(
         "▶ {} — {} ({} {} кбит/с)",
@@ -233,12 +256,12 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
         return Ok(());
     }
 
+    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let ring = player.samples();
     let mut analysis = minip_core::visual::Analysis::new(48);
     let tty = std::io::stdout().is_terminal();
     let started = Instant::now();
     let mut last_print = Instant::now();
-    const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     loop {
         std::thread::sleep(Duration::from_millis(16));
         analysis.update(Some(ring), Instant::now());
@@ -264,6 +287,41 @@ fn play(api: &Api, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn print_track(t: &Track) {
+    println!(
+        "{:>20}  {} — {}  [{}]{}",
+        t.full_id(),
+        t.artists_line(),
+        t.title,
+        clock(Duration::from_millis(t.duration_ms)),
+        if t.available {
+            ""
+        } else {
+            "  недоступен"
+        }
+    );
+}
+
+fn print_batch(tracks: &[Track]) {
+    for t in tracks {
+        println!("  {}  {} — {}", t.full_id(), t.artists_line(), t.title);
+    }
+}
+
+/// `м:сс`.
+fn clock(d: Duration) -> String {
+    format!("{}:{:02}", d.as_secs() / 60, d.as_secs() % 60)
+}
+
+fn plus(has: bool) -> &'static str {
+    if has { "есть" } else { "нет" }
+}
+
+/// Значение ключа `--for`: секунды.
+fn seconds(arg: Option<&String>) -> Option<Duration> {
+    arg.and_then(|n| n.parse().ok()).map(Duration::from_secs)
+}
+
 /// Плеер через контроллер ядра: тот же цикл, что у интерфейса, только в терминале.
 /// Работы — в фоновых потоках, таймеры — свои, медиапанели нет (её изменения печатаются).
 mod ctl {
@@ -279,6 +337,11 @@ mod ctl {
     };
     use minip_core::{Result, config};
 
+    use super::{clock, plus, seconds};
+
+    /// Цикл ждёт входов не дольше этого: чтобы вовремя кончить по `--for`.
+    const TICK: Duration = Duration::from_millis(500);
+
     /// Что приходит в цикл: вход контроллеру или просьба терминала.
     enum Ev {
         In(Input),
@@ -291,36 +354,14 @@ mod ctl {
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
-                "--for" => {
-                    limit = it
-                        .next()
-                        .and_then(|n| n.parse().ok())
-                        .map(Duration::from_secs)
-                }
+                "--for" => limit = seconds(it.next()),
                 "--script" => script = it.next().cloned(),
                 w => words.push(w.to_string()),
             }
         }
 
         let (tx, rx) = mpsc::channel::<Ev>();
-        let signals = tx.clone();
-        let sink: Sink = Arc::new(move |s| {
-            let _ = signals.send(Ev::In(Input::Signal(s)));
-        });
-        let settings = config::load_settings();
-        let mut c = Controller::new(
-            Boot {
-                token: config::load_token(),
-                volume: settings.volume(),
-                shuffle: settings.shuffle(),
-                visible: true,
-                seed: controller::seed(),
-                now: minip_core::auth::unix_now(),
-            },
-            Box::new(ConfigStore::new(settings)),
-            Player::new,
-            sink,
-        );
+        let mut c = new_controller(&tx);
 
         // Что делать сразу: волна или поиск с игрой первого результата.
         let mut autoplay = false;
@@ -333,31 +374,7 @@ mod ctl {
                 autoplay = true;
             }
         }
-
-        let commands = tx.clone();
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines() {
-                let Ok(line) = line else { return };
-                if !send(&commands, line.trim()) {
-                    return;
-                }
-            }
-        });
-        if let Some(script) = script {
-            let commands = tx.clone();
-            std::thread::spawn(move || {
-                for step in script.split(';').map(str::trim) {
-                    match step
-                        .strip_prefix("wait ")
-                        .and_then(|s| s.parse::<f64>().ok())
-                    {
-                        Some(s) => std::thread::sleep(Duration::from_secs_f64(s)),
-                        None if send(&commands, step) => {}
-                        None => return,
-                    }
-                }
-            });
-        }
+        read_commands(&tx, script);
 
         let started = Instant::now();
         let mut fx = Effects::default();
@@ -372,9 +389,7 @@ mod ctl {
             }
             let now = Instant::now();
             timers.extend(fx.timers.drain(..).map(|(d, t)| (now + d, t)));
-            for e in fx.log.drain(..) {
-                eprintln!("  лог: {e}");
-            }
+            print_log(&mut fx);
             if !fx.changed.is_empty() {
                 report(&c, fx.changed);
             }
@@ -389,12 +404,12 @@ mod ctl {
                 break;
             }
 
-            let next = timers.iter().map(|(at, _)| *at).min();
-            let wait = next
-                .map_or(Duration::from_millis(500), |at| {
-                    at.saturating_duration_since(Instant::now())
-                })
-                .min(Duration::from_millis(500));
+            let wait = timers
+                .iter()
+                .map(|(at, _)| *at)
+                .min()
+                .map_or(TICK, |at| at.saturating_duration_since(Instant::now()))
+                .min(TICK);
             match rx.recv_timeout(wait) {
                 // Как сделает интерфейс: объяснить, почему перемешивание не сработает.
                 Ok(Ev::In(Input::Cmd(Command::ToggleShuffle))) if !c.can_shuffle() => {
@@ -405,16 +420,7 @@ mod ctl {
                 Ok(Ev::Quit) | Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let now = Instant::now();
-            let mut i = 0;
-            while i < timers.len() {
-                if timers[i].0 <= now {
-                    let (_, t) = timers.swap_remove(i);
-                    c.apply(Input::Timer(t));
-                } else {
-                    i += 1;
-                }
-            }
+            fire_due(&mut c, &mut timers, Instant::now());
         }
         // Громкость и перемешивание сохраняются по таймеру: не потерять их при выходе.
         for (_, t) in timers {
@@ -423,10 +429,76 @@ mod ctl {
             }
         }
         c.flush(&mut fx);
+        print_log(&mut fx);
+        Ok(())
+    }
+
+    /// Контроллер с настоящими сетью, звуком и настройками; сигналы звука — в `tx`.
+    fn new_controller(tx: &Sender<Ev>) -> Controller {
+        let signals = tx.clone();
+        let sink: Sink = Arc::new(move |s| {
+            let _ = signals.send(Ev::In(Input::Signal(s)));
+        });
+        let settings = config::load_settings();
+        Controller::new(
+            Boot {
+                token: config::load_token(),
+                volume: settings.volume(),
+                shuffle: settings.shuffle(),
+                visible: true,
+                seed: controller::seed(),
+                now: minip_core::auth::unix_now(),
+            },
+            Box::new(ConfigStore::new(settings)),
+            Player::new,
+            sink,
+        )
+    }
+
+    /// Команды со stdin и из `--script`, каждые в своём потоке.
+    fn read_commands(tx: &Sender<Ev>, script: Option<String>) {
+        let commands = tx.clone();
+        std::thread::spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let Ok(line) = line else { return };
+                if !send(&commands, line.trim()) {
+                    return;
+                }
+            }
+        });
+        let Some(script) = script else { return };
+        let commands = tx.clone();
+        std::thread::spawn(move || {
+            for step in script.split(';').map(str::trim) {
+                match step
+                    .strip_prefix("wait ")
+                    .and_then(|s| s.parse::<f64>().ok())
+                {
+                    Some(s) => std::thread::sleep(Duration::from_secs_f64(s)),
+                    None if send(&commands, step) => {}
+                    None => return,
+                }
+            }
+        });
+    }
+
+    /// Отдать контроллеру таймеры, чей срок настал.
+    fn fire_due(c: &mut Controller, timers: &mut Vec<(Instant, Timer)>, now: Instant) {
+        let mut i = 0;
+        while i < timers.len() {
+            if timers[i].0 <= now {
+                let (_, t) = timers.swap_remove(i);
+                c.apply(Input::Timer(t));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn print_log(fx: &mut Effects) {
         for e in fx.log.drain(..) {
             eprintln!("  лог: {e}");
         }
-        Ok(())
     }
 
     /// Строка терминала → команда. false — выходим.
@@ -474,10 +546,6 @@ mod ctl {
         tx.send(Ev::In(Input::Cmd(cmd))).is_ok()
     }
 
-    fn clock(d: Duration) -> String {
-        format!("{}:{:02}", d.as_secs() / 60, d.as_secs() % 60)
-    }
-
     fn status(c: &Controller) {
         let state = match c.playback() {
             Playback::Idle => "тишина",
@@ -485,23 +553,24 @@ mod ctl {
             Playback::Playing => "играет",
             Playback::Paused => "пауза",
         };
-        match c.current() {
-            Some(t) => println!(
-                "{state}: {} — {} [{} / {}]{}",
-                t.artists_line(),
-                t.title,
-                clock(c.position()),
-                clock(Duration::from_millis(t.duration_ms)),
-                match c.queue().source() {
-                    Some(controller::Source::Wave) => " · Моя волна".to_string(),
-                    Some(controller::Source::Search { query }) => format!(" · поиск «{query}»"),
-                    Some(controller::Source::Liked) => " · Мне нравится".to_string(),
-                    Some(controller::Source::Playlist { title, .. }) => format!(" · {title}"),
-                    None => String::new(),
-                }
-            ),
-            None => println!("{state}"),
-        }
+        let Some(t) = c.current() else {
+            println!("{state}");
+            return;
+        };
+        let source = match c.queue().source() {
+            Some(controller::Source::Wave) => " · Моя волна".to_string(),
+            Some(controller::Source::Search { query }) => format!(" · поиск «{query}»"),
+            Some(controller::Source::Liked) => " · Мне нравится".to_string(),
+            Some(controller::Source::Playlist { title, .. }) => format!(" · {title}"),
+            None => String::new(),
+        };
+        println!(
+            "{state}: {} — {} [{} / {}]{source}",
+            t.artists_line(),
+            t.title,
+            clock(c.position()),
+            clock(Duration::from_millis(t.duration_ms)),
+        );
     }
 
     /// Напечатать то, что изменилось: так интерфейс решает, что перерисовать.
@@ -523,11 +592,7 @@ mod ctl {
         if changed.contains(Changes::ACCOUNT)
             && let Some(a) = c.account()
         {
-            println!(
-                "аккаунт: {}, Плюс: {}",
-                a.name,
-                if a.has_plus { "есть" } else { "нет" }
-            );
+            println!("аккаунт: {}, Плюс: {}", a.name, plus(a.has_plus));
         }
         if changed.contains(Changes::WAVE) && c.wave_starting() {
             println!("волна запускается…");
@@ -573,14 +638,12 @@ mod ctl {
         if changed.contains(Changes::NOTICE)
             && let Some(n) = c.notice()
         {
-            println!(
-                "! {}",
-                match n {
-                    Notice::TrackFailed => "трек не загрузился".to_string(),
-                    Notice::Empty => "пусто".to_string(),
-                    Notice::Failed(kind) => format!("не вышло: {kind:?}"),
-                }
-            );
+            let text = match n {
+                Notice::TrackFailed => "трек не загрузился".to_string(),
+                Notice::Empty => "пусто".to_string(),
+                Notice::Failed(kind) => format!("не вышло: {kind:?}"),
+            };
+            println!("! {text}");
         }
         if changed.contains(Changes::DEVICE) {
             println!("звуковое устройство открыто");
@@ -601,42 +664,4 @@ mod ctl {
             }
         }
     }
-}
-
-/// Текст песни. `what` — id трека или текст поиска (берётся первый результат).
-fn lyrics(a: &Api, what: &str) -> Result<()> {
-    let id = if what.chars().all(|c| c.is_ascii_digit()) {
-        what.to_string()
-    } else {
-        let Some(t) = a.search(what)?.into_iter().next() else {
-            println!("ничего не нашлось");
-            return Ok(());
-        };
-        println!("{} — {} ({})", t.artists_line(), t.title, t.id);
-        t.id
-    };
-    let Some(l) = a.lyrics(&id)? else {
-        println!("текста нет");
-        return Ok(());
-    };
-    println!(
-        "{}",
-        if l.synced() {
-            "с отметками времени"
-        } else {
-            "без отметок времени"
-        }
-    );
-    for line in &l.lines {
-        match line.at {
-            Some(at) => println!(
-                "{:>2}:{:05.2}  {}",
-                at.as_secs() / 60,
-                at.as_secs_f32() % 60.0,
-                line.text
-            ),
-            None => println!("{}", line.text),
-        }
-    }
-    Ok(())
 }
