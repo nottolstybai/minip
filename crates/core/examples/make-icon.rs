@@ -1,17 +1,18 @@
 //! Записать иконки приложения из `brand::icon`:
 //! - crates/ui/assets/icon.ico — все размеры, которые Windows берёт для Проводника,
 //!   ярлыков, «Пуска» и панели задач;
-//! - crates/ui/assets/icon.icns — для minip.app на macOS (scripts/macos-app.sh).
+//! - crates/ui/assets/icon.icns — для minip.app на macOS (scripts/macos-app.sh);
+//! - docs/icon.png — для README.
 //!
-//! cargo run -p minip-core --example make-icon   (на Linux/macOS)
-//! cargo wrun -p minip-core --example make-icon  (из WSL)
+//! cargo run -p minip-core --example make-icon
 
 use std::io::Cursor;
 
 use image::codecs::ico::{IcoEncoder, IcoFrame};
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
-const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../app/assets");
+const ASSETS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/assets");
+const DOCS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs");
 
 fn main() {
     let frames: Vec<IcoFrame> = [16, 20, 24, 32, 40, 48, 64, 128, 256]
@@ -29,6 +30,10 @@ fn main() {
     let icns = format!("{ASSETS}/icon.icns");
     std::fs::write(&icns, icns_file()).expect("icon.icns");
     println!("{icns}");
+
+    let readme = format!("{DOCS}/icon.png");
+    std::fs::write(&readme, png(&minip_core::brand::icon(128), 128)).expect("icon.png");
+    println!("{readme}");
 }
 
 /// Файл .icns: заголовок и PNG всех размеров, которые берут Finder, Dock и «Сейчас
