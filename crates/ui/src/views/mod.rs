@@ -4,11 +4,8 @@
 pub mod chip;
 pub mod hero;
 pub mod line;
-<<<<<<< HEAD
-pub mod login;
-=======
 pub mod list;
->>>>>>> ui/list
+pub mod login;
 pub mod title;
 pub mod toast;
 pub mod viz;
