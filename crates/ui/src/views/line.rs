@@ -58,7 +58,7 @@ impl Line {
 
 impl Render for Line {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chip = self.palette.then(|| {
+        let label = self.palette.then(|| {
             div()
                 .flex_none()
                 .px(px(9.))
@@ -85,7 +85,7 @@ impl Render for Line {
             .gap(px(8.))
             .border_t_1()
             .border_color(REST)
-            .children(chip)
+            .children(label)
             .child(icons::icon(icons::SEARCH, 16.).text_color(DIM))
             .child(
                 div()

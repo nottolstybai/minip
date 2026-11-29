@@ -20,7 +20,7 @@ const SIZE: f32 = 19.0;
 /// Скорость движения, пикселей в секунду: ровно пиксель за два кадра из шестидесяти.
 const SPEED: f32 = 30.0;
 /// Сколько название стоит в начале и в конце, секунды.
-const REST: f32 = 2.0;
+const HOLD: f32 = 2.0;
 /// Ширина растворения у края, за которым название продолжается.
 const EDGE: f32 = 18.0;
 /// Перерыв в кадрах дольше этого — кадры стояли (пауза, спрятанное окно): движение
@@ -32,10 +32,11 @@ pub struct Title {
     text: SharedString,
     /// Название, разложенное на глифы; None — текст сменился, разложить заново.
     line: Option<ShapedLine>,
-    /// Ширина места под название.
+    /// Ширина места под название, пиксели.
     room: f32,
     /// Сколько секунд название уже движется.
     moving: f32,
+    /// Когда был прошлый сдвиг.
     last: Option<Instant>,
     /// На сколько пикселей название сейчас сдвинуто влево.
     offset: f32,
@@ -113,35 +114,10 @@ impl Title {
     }
 }
 
-/// На сколько название сдвинуто через `t` секунд движения, если оно шире места
-/// на `extra` пикселей: стоит, едет до конца, стоит, едет обратно — и снова.
-fn shift(t: f32, extra: f32) -> f32 {
-    let travel = extra / SPEED;
-    let p = t % (2.0 * (REST + travel));
-    if p < REST {
-        0.0
-    } else if p < REST + travel {
-        (p - REST) * SPEED
-    } else if p < 2.0 * REST + travel {
-        extra
-    } else {
-        extra - (p - 2.0 * REST - travel) * SPEED
-    }
-}
-
 impl Render for Title {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.line.is_none() {
-            // Вне отрисовки у окна нет унаследованного стиля: шрифт задаём сами.
-            let mut style = window.text_style();
-            style.font_family = FONT.into();
-            style.font_weight = FontWeight::SEMIBOLD;
-            style.color = TEXT.into();
-            let run = style.to_run(self.text.len());
-            let line = window
-                .text_system()
-                .shape_line(self.text.clone(), px(SIZE), &[run], None);
-            self.line = Some(line);
+            self.line = Some(shape(&self.text, window));
         }
         let line = self.line.clone();
         let (offset, extra) = (self.offset, self.extra());
@@ -181,10 +157,39 @@ impl Render for Title {
     }
 }
 
+/// Разложить название на глифы.
+fn shape(text: &SharedString, window: &Window) -> ShapedLine {
+    // Вне отрисовки у окна нет унаследованного стиля: шрифт задаём сами.
+    let mut style = window.text_style();
+    style.font_family = FONT.into();
+    style.font_weight = FontWeight::SEMIBOLD;
+    style.color = TEXT.into();
+    let run = style.to_run(text.len());
+    window
+        .text_system()
+        .shape_line(text.clone(), px(SIZE), &[run], None)
+}
+
+/// На сколько название сдвинуто через `t` секунд движения, если оно шире места
+/// на `extra` пикселей: стоит, едет до конца, стоит, едет обратно — и снова.
+fn shift(t: f32, extra: f32) -> f32 {
+    let travel = extra / SPEED;
+    let p = t % (2.0 * (HOLD + travel));
+    if p < HOLD {
+        0.0
+    } else if p < HOLD + travel {
+        (p - HOLD) * SPEED
+    } else if p < 2.0 * HOLD + travel {
+        extra
+    } else {
+        extra - (p - 2.0 * HOLD - travel) * SPEED
+    }
+}
+
 #[cfg(test)]
 mod tests {
     // Не `use super::*`: вместе с gpui оттуда пришёл бы его макрос `test`.
-    use super::{REST, SPEED, shift};
+    use super::{HOLD, SPEED, shift};
 
     #[test]
     fn a_long_title_rests_travels_rests_and_comes_back() {
@@ -192,13 +197,13 @@ mod tests {
         let extra = 60.0;
         let travel = extra / SPEED;
         assert_eq!(shift(0.0, extra), 0.0);
-        assert_eq!(shift(REST - 0.01, extra), 0.0, "сначала стоит");
-        assert!((shift(REST + travel / 2.0, extra) - extra / 2.0).abs() < 1e-3);
-        assert_eq!(shift(REST + travel + 0.01, extra), extra, "в конце стоит");
-        assert_eq!(shift(2.0 * REST + travel - 0.01, extra), extra);
-        let back = shift(2.0 * REST + 1.5 * travel, extra);
+        assert_eq!(shift(HOLD - 0.01, extra), 0.0, "сначала стоит");
+        assert!((shift(HOLD + travel / 2.0, extra) - extra / 2.0).abs() < 1e-3);
+        assert_eq!(shift(HOLD + travel + 0.01, extra), extra, "в конце стоит");
+        assert_eq!(shift(2.0 * HOLD + travel - 0.01, extra), extra);
+        let back = shift(2.0 * HOLD + 1.5 * travel, extra);
         assert!((back - extra / 2.0).abs() < 1e-3, "возвращается: {back}");
-        let again = shift(2.0 * (REST + travel) + 0.01, extra);
+        let again = shift(2.0 * (HOLD + travel) + 0.01, extra);
         assert_eq!(again, 0.0, "и снова с начала");
     }
 
