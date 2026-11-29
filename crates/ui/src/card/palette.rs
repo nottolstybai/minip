@@ -124,6 +124,9 @@ impl Card {
             Cmd::Pin => self.toggle_pin(cx),
             Cmd::Hide => self.hide(window, cx),
             Cmd::Quit => self.quit(window, cx),
+            Cmd::NextEffect => self.next_effect(cx),
+            Cmd::PrevEffect => self.prev_effect(cx),
+            Cmd::Effect(kind) => self.set_effect(kind, cx),
             Cmd::Logout => self.command(Command::Logout, cx),
         }
         // Названия команд в палитре зависят от состояния («Лайк» / «Убрать лайк»).
@@ -148,6 +151,7 @@ impl Card {
                 };
                 format!("{} · {plus}", a.name)
             }),
+            effect: self.viz.read(cx).effect(),
         }
     }
 
@@ -193,6 +197,7 @@ impl Card {
         let row = Row {
             title: entry.name.into(),
             sub: entry.sub.map(Into::into),
+            note: entry.now.then(|| "сейчас".into()),
             keys: current
                 .unwrap_or_default()
                 .into_iter()

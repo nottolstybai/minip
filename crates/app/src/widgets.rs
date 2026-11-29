@@ -302,7 +302,11 @@ impl canvas::Program<Message> for Timeline<'_> {
             .draw(&state.analysis, w, h - SEEK_ZONE, self.frozen, &mut scene);
         for (paint, shapes) in scene.layers() {
             // Слой — один путь и одна заливка.
-            let path = Path::new(|p| shapes.iter().for_each(|s| trace(p, &scene, s)));
+            let path = Path::new(|p| {
+                shapes
+                    .iter()
+                    .for_each(|s| trace(p, &scene, s, h - SEEK_ZONE))
+            });
             match paint {
                 Paint::Fill { alpha } => f.fill(&path, self.gradient(w, 0.0, alpha)),
                 Paint::Stroke { alpha, width } => f.stroke(
@@ -374,8 +378,9 @@ impl canvas::Program<Message> for Timeline<'_> {
     }
 }
 
-/// Добавить фигуру эффекта к пути.
-fn trace(p: &mut canvas::path::Builder, scene: &Scene, shape: &Shape) {
+/// Добавить фигуру эффекта к пути. `bottom` — нижний край холста эффекта: до него
+/// опускается область под кривой.
+fn trace(p: &mut canvas::path::Builder, scene: &Scene, shape: &Shape, bottom: f32) {
     match shape {
         Shape::Rect { x, y, w, h, radius } => {
             p.rounded_rectangle(Point::new(*x, *y), Size::new(*w, *h), (*radius).into());
@@ -387,6 +392,18 @@ fn trace(p: &mut canvas::path::Builder, scene: &Scene, shape: &Shape) {
                 for &[x, y] in points {
                     p.line_to(Point::new(x, y));
                 }
+            }
+        }
+        Shape::Area { points } => {
+            let points = scene.points(points);
+            if let (Some(&[x0, y0]), Some(&[x1, _])) = (points.first(), points.last()) {
+                p.move_to(Point::new(x0, y0));
+                for &[x, y] in &points[1..] {
+                    p.line_to(Point::new(x, y));
+                }
+                p.line_to(Point::new(x1, bottom));
+                p.line_to(Point::new(x0, bottom));
+                p.close();
             }
         }
     }

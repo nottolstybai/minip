@@ -14,6 +14,7 @@ mod mirror;
 mod particles;
 mod scene;
 mod scope;
+mod silhouette;
 mod spectrum;
 #[cfg(test)]
 mod testing;
@@ -57,15 +58,19 @@ pub enum EffectKind {
     Particles,
     /// Столбики из точек с пиком, который медленно опадает: эффект карточки.
     Equalizer,
+    /// Спектр плавной кривой с заливкой, позади — та же кривая из прошлых кадров,
+    /// выше и бледнее, как дальние горы: эффект карточки.
+    Silhouette,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Bars,
         Self::Mirror,
         Self::Scope,
         Self::Particles,
         Self::Equalizer,
+        Self::Silhouette,
     ];
 
     /// Название для людей.
@@ -76,6 +81,7 @@ impl EffectKind {
             Self::Scope => "Осциллограф",
             Self::Particles => "Искры",
             Self::Equalizer => "Эквалайзер",
+            Self::Silhouette => "Силуэт",
         }
     }
 
@@ -87,6 +93,7 @@ impl EffectKind {
             Self::Scope => "scope",
             Self::Particles => "particles",
             Self::Equalizer => "equalizer",
+            Self::Silhouette => "silhouette",
         }
     }
 
@@ -117,6 +124,7 @@ impl EffectKind {
             Self::Scope => Box::new(scope::Scope),
             Self::Particles => Box::new(particles::Particles::default()),
             Self::Equalizer => Box::new(equalizer::Equalizer::default()),
+            Self::Silhouette => Box::new(silhouette::Silhouette::default()),
         }
     }
 }
@@ -146,10 +154,15 @@ mod tests {
             for shape in shapes {
                 let (x0, y0, x1, y1) = match shape {
                     Shape::Rect { x, y, w, h, .. } => (*x, *y, x + w, y + h),
-                    Shape::Line { points } => scene.points(points).iter().fold(
-                        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
-                        |(x0, y0, x1, y1), &[x, y]| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
-                    ),
+                    // Область замкнута по нижнему краю холста: она внутри, если внутри её кривая.
+                    Shape::Line { points } | Shape::Area { points } => {
+                        scene.points(points).iter().fold(
+                            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+                            |(x0, y0, x1, y1), &[x, y]| {
+                                (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+                            },
+                        )
+                    }
                 };
                 let eps = 1e-3;
                 if x0 - pad < -eps || y0 - pad < -eps || x1 + pad > w + eps || y1 + pad > h + eps {
