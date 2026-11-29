@@ -3,7 +3,7 @@
 //! Enter или клик по строке начинает запись нового сочетания для неё. Нажатое
 //! сочетание сначала показывается, и только Enter его сохраняет: так случайное
 //! нажатие ничего не ломает. Сочетания карточки работают, пока она в фокусе;
-//! глобальные (помечены «везде») — всегда, их ловит система.
+//! глобальные — всегда, их ловит система.
 
 use gpui_kit::*;
 use minip_core::config;
@@ -197,7 +197,6 @@ impl Card {
         let row = Row {
             title: entry.name.into(),
             sub: entry.sub.map(Into::into),
-            note: entry.now.then(|| "сейчас".into()),
             keys: current
                 .unwrap_or_default()
                 .into_iter()
@@ -219,8 +218,6 @@ impl Card {
             title: action.label().into(),
             sub: self.hotkey_errors[action.index()].clone().map(Into::into),
             sub_is_error: true,
-            // Глобальные работают и у спрятанной карточки.
-            note: Some("везде".into()),
             keys: spec
                 .map(spec_chips)
                 .unwrap_or_default()
@@ -424,28 +421,25 @@ fn recording_row(
     row.tail = None;
     match pending {
         None => {
-            row.note = Some("Нажми сочетание…".into());
+            row.note = Some("Нажми сочетание".into());
             row.keys.clear();
-            row.sub = Some(
-                recording
-                    .problem
-                    .clone()
-                    .unwrap_or_else(|| "Esc — отменить, Backspace — убрать сочетание".into())
-                    .into(),
-            );
-            row.sub_is_error = recording.problem.is_some();
+            // Подпись — только если прошлое нажатие не подошло: почему.
+            if let Some(problem) = &recording.problem {
+                row.sub = Some(problem.clone().into());
+                row.sub_is_error = true;
+            }
         }
         Some(None) => {
             row.note = None;
             row.keys.clear();
             row.tail = Some("без сочетания".into());
-            row.sub = Some("Убрать сочетание? Enter — да, Esc — нет".into());
+            row.sub = Some("Enter — убрать".into());
             row.sub_is_error = false;
         }
         Some(Some(chips)) => {
             row.note = None;
             row.keys = chips.into_iter().map(Into::into).collect();
-            row.sub = Some("Сохранить? Enter — да, Esc — нет".into());
+            row.sub = Some("Enter — сохранить".into());
             row.sub_is_error = false;
         }
     }

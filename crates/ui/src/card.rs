@@ -713,10 +713,6 @@ impl Card {
         self.save(|s| s.effect = Some(kind.id().into()));
         self.toast
             .update(cx, |toast, cx| toast.say(viz::announce(kind), cx));
-        // В палитре текущий эффект помечен «сейчас».
-        if self.mode == Mode::Palette {
-            self.refresh_list(cx);
-        }
     }
 
     // ——— Окно ———
