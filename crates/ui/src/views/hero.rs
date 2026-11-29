@@ -33,11 +33,14 @@ const SHELF_TILES: usize = 5;
 const SHELF_TILE: f32 = 72.0;
 const SHELF_GAP: f32 = 11.0;
 const SHELF_ICON: f32 = 26.0;
-const SHELF_TOP: f32 = 18.0;
+const SHELF_TOP: f32 = 30.0;
 /// Плитка «Моей волны» на старте и насколько название ниже её верха: название
 /// с клавишей под ним стоят посередине плитки.
 pub const IDLE_TILE: f32 = 60.0;
 pub const IDLE_TITLE_DROP: f32 = 4.0;
+/// Отступ шапки сверху на старте. Вместе с `SHELF_TOP` делит свободное место над
+/// строкой ввода поровну: сверху, между шапкой и полкой и снизу.
+pub const IDLE_TOP: f32 = 34.0;
 
 pub struct Hero {
     host: Entity<Host>,
@@ -293,7 +296,7 @@ impl Render for Hero {
             .relative()
             .w_full()
             .px(px(PAD))
-            .pt(px(PAD))
+            .pt(px(if idle { IDLE_TOP } else { PAD }))
             .flex()
             .items_start()
             .gap(px(GAP))

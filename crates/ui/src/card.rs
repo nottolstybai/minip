@@ -1075,16 +1075,16 @@ impl Render for Card {
         // Ничего не играет: на месте визуализатора полка своего, его самого нет.
         let ctl = self.host.read(cx).ctl();
         let idle = ctl.current().is_none() && !ctl.wave_starting();
-        // На старте плитка волны меньше обложки: название ближе к краю и чуть ниже.
-        let (tile, drop) = if idle {
-            (hero::IDLE_TILE, hero::IDLE_TITLE_DROP)
+        // На старте плитка волны меньше обложки и ниже: название ближе к краю и ниже.
+        let (tile, top) = if idle {
+            (hero::IDLE_TILE, hero::IDLE_TOP + hero::IDLE_TITLE_DROP)
         } else {
-            (hero::COVER, 0.0)
+            (hero::COVER, hero::PAD)
         };
         let title = StyleRefinement::default()
             .absolute()
             .left(px(hero::PAD + tile + hero::GAP))
-            .top(px(hero::PAD + drop))
+            .top(px(top))
             .w(px(title_room()))
             .h(px(hero::TITLE_HEIGHT));
         // Подсказка — поверх нижних рядов визуализатора, над шкалой трека.
