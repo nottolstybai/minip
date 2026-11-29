@@ -6,7 +6,6 @@
 //! глобальные — всегда, их ловит система.
 
 use gpui_kit::*;
-use minip_core::config;
 use minip_core::controller::Command;
 use minip_core::hotkey::{self, Action as HotkeyAction};
 
@@ -16,10 +15,8 @@ use crate::commands::{self, Cmd, Found};
 use crate::hotkeys::{self, Recorded};
 use crate::views::list::{Item, Row};
 
-/// Шаг громкости на одно нажатие.
-const VOLUME_STEP: f32 = 0.05;
-/// Шаг перемотки, секунды.
-const SEEK_STEP: i32 = 10;
+const SAVED: &str = "Сочетание сохранено";
+const NOT_SAVED: &str = "Не получилось сохранить: после перезапуска сочетание пропадёт";
 
 /// Чему записываем сочетание.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +43,20 @@ pub(super) struct Recording {
     _keys: Subscription,
 }
 
+impl Recording {
+    /// Нажатое подошло: ждать Enter.
+    fn accept(&mut self, pending: Pending) {
+        self.pending = Some(pending);
+        self.problem = None;
+    }
+
+    /// Нажатое не подошло; `problem` — почему.
+    fn refuse(&mut self, problem: Option<String>) {
+        self.pending = None;
+        self.problem = problem;
+    }
+}
+
 impl Card {
     /// Ctrl+K: открыть палитру или закрыть её.
     pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,77 +73,20 @@ impl Card {
     }
 
     fn open_palette(&mut self, at_hotkeys: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // Строка ввода теперь ищет по командам: поиск треков сбрасываем.
+        // В палитре строка ищет по командам: поиск треков сбросить.
         self.command(Command::SetQuery(String::new()), cx);
         self.set_mode(Mode::Palette, cx);
-        self.input.update(cx, |input, cx| input.clean(window, cx));
+        self.clear_line(window, cx);
         self.placeholder(true, window, cx);
-        if at_hotkeys {
-            let first = self
-                .palette_rows(cx)
-                .iter()
-                .position(|f| matches!(f, Found::Hotkey(_)));
-            if let Some(row) = first {
-                self.list.update(cx, |list, cx| list.select(row, cx));
-            }
+        if !at_hotkeys {
+            return;
         }
-    }
-
-    // ——— Сочетания карточки ———
-
-    /// Нажатие в карточке: если это сочетание команды — выполнить её. true — нажатие
-    /// забрано, дальше (в строку ввода) оно не идёт.
-    pub(super) fn shortcut(
-        &mut self,
-        keystroke: &Keystroke,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // Идёт запись: нажатие перехватывает она.
-        if self.recording.is_some() {
-            return false;
-        }
-        let combo = Combo::from_keystroke(keystroke);
-        let Some(cmd) = self.bindings.find(&combo) else {
-            return false;
-        };
-        // Сочетание без Ctrl и Alt (пробел) — команда, только пока строка пуста;
-        // иначе это просто символ в запросе.
-        if !combo.has_modifier() && self.input.read(cx).text().len() != 0 {
-            return false;
-        }
-        self.exec(cmd, window, cx);
-        true
-    }
-
-    /// Выполнить команду: по её сочетанию.
-    fn exec(&mut self, cmd: Cmd, window: &mut Window, cx: &mut Context<Self>) {
-        match cmd {
-            Cmd::Toggle => self.command(Command::Toggle, cx),
-            Cmd::Next => self.command(Command::Next, cx),
-            Cmd::Prev => self.command(Command::Prev, cx),
-            Cmd::SeekForward => self.command(Command::SeekBy(SEEK_STEP), cx),
-            Cmd::SeekBack => self.command(Command::SeekBy(-SEEK_STEP), cx),
-            Cmd::Shuffle => self.toggle_shuffle(cx),
-            Cmd::VolumeUp => self.command(Command::VolumeBy(VOLUME_STEP), cx),
-            Cmd::VolumeDown => self.command(Command::VolumeBy(-VOLUME_STEP), cx),
-            Cmd::Like => self.like(cx),
-            Cmd::Dislike => self.dislike(cx),
-            Cmd::Own => self.open_own(cx),
-            Cmd::Liked => self.command(Command::PlayLiked, cx),
-            Cmd::Lyrics => self.toggle_lyrics(cx),
-            Cmd::Wave => self.command(Command::StartWave, cx),
-            Cmd::Pin => self.toggle_pin(cx),
-            Cmd::Hide => self.hide(window, cx),
-            Cmd::Quit => self.quit(window, cx),
-            Cmd::NextEffect => self.next_effect(cx),
-            Cmd::PrevEffect => self.prev_effect(cx),
-            Cmd::Effect(kind) => self.set_effect(kind, cx),
-            Cmd::Logout => self.command(Command::Logout, cx),
-        }
-        // Названия команд в палитре зависят от состояния («Лайк» / «Убрать лайк»).
-        if self.mode == Mode::Palette {
-            self.refresh_list(cx);
+        let first = self
+            .palette_rows(cx)
+            .iter()
+            .position(|f| matches!(f, Found::Hotkey(_)));
+        if let Some(row) = first {
+            self.list.update(cx, |list, cx| list.select(row, cx));
         }
     }
 
@@ -152,7 +106,6 @@ impl Card {
                 };
                 format!("{} · {plus}", a.name)
             }),
-            effect: self.viz.read(cx).effect(),
             lyrics: self.lyrics_shown,
         }
     }
@@ -191,7 +144,6 @@ impl Card {
 
     fn command_row(&self, entry: commands::Entry) -> Row {
         let recording = self.recording_for(Target::Card(entry.cmd));
-        let current = self.bindings.get(entry.cmd).map(|c| c.chips());
         let pending = recording.and_then(|r| match &r.pending {
             Some(Pending::Card(combo)) => Some(combo.as_ref().map(Combo::chips)),
             _ => None,
@@ -199,11 +151,7 @@ impl Card {
         let row = Row {
             title: entry.name.into(),
             sub: entry.sub.map(Into::into),
-            keys: current
-                .unwrap_or_default()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            keys: chips(self.bindings.get(entry.cmd).map(|c| c.chips())),
             ..Row::default()
         };
         recording_row(row, recording, pending)
@@ -220,12 +168,7 @@ impl Card {
             title: action.label().into(),
             sub: self.hotkey_errors[action.index()].clone().map(Into::into),
             sub_is_error: true,
-            keys: spec
-                .map(spec_chips)
-                .unwrap_or_default()
-                .into_iter()
-                .map(Into::into)
-                .collect(),
+            keys: chips(spec.map(spec_chips)),
             tail: spec.is_none().then(|| "не задано".into()),
             ..Row::default()
         };
@@ -235,12 +178,7 @@ impl Card {
     // ——— Запись сочетания ———
 
     /// Enter или клик по строке палитры: записать ей новое сочетание.
-    pub(super) fn palette_activate(
-        &mut self,
-        row: usize,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn palette_activate(&mut self, row: usize, cx: &mut Context<Self>) {
         let target = match self.palette_rows(cx).into_iter().nth(row) {
             Some(Found::Command(entry)) => Target::Card(entry.cmd),
             Some(Found::Hotkey(action)) => Target::Global(action),
@@ -277,67 +215,60 @@ impl Card {
         self.refresh_list(cx);
     }
 
-    /// Нажатие во время записи.
+    /// Нажатие во время записи: Esc — отменить, Enter — сохранить нажатое раньше,
+    /// остальное — новое сочетание (Backspace и Delete — «убрать»).
     fn recorded(&mut self, keystroke: &Keystroke, cx: &mut Context<Self>) {
-        let Some(recording) = &mut self.recording else {
+        let Some(recording) = &self.recording else {
             return;
         };
-        let m = &keystroke.modifiers;
-        let plain = !(m.control || m.alt || m.shift || m.platform);
+        let (target, has_pending) = (recording.target, recording.pending.is_some());
+        let bare = hotkeys::plain(keystroke);
         let key = keystroke.key.as_str();
-        if plain && key == "escape" {
+        if bare && key == "escape" {
             self.recording = None;
-        } else if plain && key == "enter" && recording.pending.is_some() {
+        } else if bare && key == "enter" && has_pending {
             self.commit(cx);
         } else {
-            match recording.target {
+            match target {
                 Target::Card(cmd) => {
-                    let result = if plain && (key == "backspace" || key == "delete") {
-                        Ok(None)
-                    } else {
-                        let combo = Combo::from_keystroke(keystroke);
-                        self.bindings.check(cmd, &combo).map(|()| Some(combo))
-                    };
-                    let recording = self.recording.as_mut().expect("запись идёт");
-                    match result {
-                        Ok(combo) => {
-                            recording.pending = Some(Pending::Card(combo));
-                            recording.problem = None;
-                        }
-                        Err(problem) => {
-                            recording.pending = None;
-                            recording.problem = Some(problem.text());
-                        }
-                    }
+                    let clear = bare && matches!(key, "backspace" | "delete");
+                    self.recorded_card(cmd, keystroke, clear)
                 }
-                Target::Global(action) => {
-                    let recorded = hotkeys::record(action, keystroke, &self.settings);
-                    let recording = self.recording.as_mut().expect("запись идёт");
-                    match recorded {
-                        Recorded::Set(spec) => {
-                            recording.pending = Some(Pending::Global(Some(spec)));
-                            recording.problem = None;
-                        }
-                        Recorded::Clear => {
-                            recording.pending = Some(Pending::Global(None));
-                            recording.problem = None;
-                        }
-                        Recorded::Cancel => self.recording = None,
-                        other => {
-                            recording.pending = None;
-                            recording.problem = hotkeys::problem(&other);
-                        }
-                    }
-                }
+                Target::Global(action) => self.recorded_global(action, keystroke),
             }
         }
         self.refresh_list(cx);
     }
 
+    /// `clear` — нажали Backspace или Delete: сочетание убрать.
+    fn recorded_card(&mut self, cmd: Cmd, keystroke: &Keystroke, clear: bool) {
+        let checked = if clear {
+            Ok(None)
+        } else {
+            let combo = Combo::from_keystroke(keystroke);
+            self.bindings.check(cmd, &combo).map(|()| Some(combo))
+        };
+        let recording = self.recording.as_mut().expect("запись идёт");
+        match checked {
+            Ok(combo) => recording.accept(Pending::Card(combo)),
+            Err(problem) => recording.refuse(Some(problem.text())),
+        }
+    }
+
+    fn recorded_global(&mut self, action: HotkeyAction, keystroke: &Keystroke) {
+        let recorded = hotkeys::record(action, keystroke, &self.settings);
+        let recording = self.recording.as_mut().expect("запись идёт");
+        match recorded {
+            Recorded::Set(spec) => recording.accept(Pending::Global(Some(spec))),
+            Recorded::Clear => recording.accept(Pending::Global(None)),
+            Recorded::Cancel => self.recording = None,
+            other => recording.refuse(hotkeys::problem(&other)),
+        }
+    }
+
     pub(super) fn record_problem(&mut self, problem: Option<String>) {
         if let Some(recording) = &mut self.recording {
-            recording.pending = None;
-            recording.problem = problem;
+            recording.refuse(problem);
         }
     }
 
@@ -346,29 +277,20 @@ impl Card {
         let Some(recording) = &self.recording else {
             return;
         };
-        let (target, pending) = (recording.target, recording.pending.clone());
-        match (target, pending) {
+        match (recording.target, recording.pending.clone()) {
             (Target::Card(cmd), Some(Pending::Card(combo))) => {
                 let text = combo.as_ref().map(Combo::text).unwrap_or_default();
                 self.bindings.set(cmd, combo);
                 self.recording = None;
-                self.settings
-                    .keys
-                    .insert(bindings::id(cmd).into(), text.clone());
-                let saved = config::update_settings(&self.settings, |s| {
+                let saved = self.change_settings(|s| {
                     s.keys.insert(bindings::id(cmd).into(), text.clone());
                 });
-                let note = if saved.is_ok() {
-                    "Сочетание сохранено"
-                } else {
-                    "Не получилось сохранить: после перезапуска сочетание пропадёт"
-                };
+                let note = if saved.is_ok() { SAVED } else { NOT_SAVED };
                 self.toast.update(cx, |toast, cx| toast.say(note, cx));
             }
             (Target::Global(action), Some(Pending::Global(spec))) => {
                 if self.assign(action, spec, cx) {
-                    self.toast
-                        .update(cx, |toast, cx| toast.say("Сочетание сохранено", cx));
+                    self.toast.update(cx, |toast, cx| toast.say(SAVED, cx));
                 }
             }
             _ => {}
@@ -392,15 +314,8 @@ impl Card {
             return false;
         }
         self.recording = None;
-        self.hotkey_errors[action.index()] = None;
-        self.settings.set_hotkey(action, spec.clone());
-        let saved = config::update_settings(&self.settings, |s| {
-            s.set_hotkey(action, spec.clone());
-        });
-        if saved.is_err() {
-            self.hotkey_errors[action.index()] =
-                Some("Не получилось сохранить: после перезапуска сочетание пропадёт".into());
-        }
+        let saved = self.change_settings(|s| s.set_hotkey(action, spec.clone()));
+        self.hotkey_errors[action.index()] = saved.is_err().then(|| NOT_SAVED.into());
         if action == HotkeyAction::ToggleWindow {
             let problem = self.hotkey_errors[action.index()].clone();
             self.hero
@@ -438,14 +353,22 @@ fn recording_row(
             row.sub = Some("Enter — убрать".into());
             row.sub_is_error = false;
         }
-        Some(Some(chips)) => {
+        Some(Some(keys)) => {
             row.note = None;
-            row.keys = chips.into_iter().map(Into::into).collect();
+            row.keys = chips(Some(keys));
             row.sub = Some("Enter — сохранить".into());
             row.sub_is_error = false;
         }
     }
     row
+}
+
+/// Клавиши для чипов строки; None — сочетания нет.
+fn chips(keys: Option<Vec<String>>) -> Vec<SharedString> {
+    keys.unwrap_or_default()
+        .into_iter()
+        .map(Into::into)
+        .collect()
 }
 
 /// Глобальное сочетание ядра («super+KeyY») — на чипы: ["Win", "Y"].

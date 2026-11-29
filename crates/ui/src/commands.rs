@@ -38,7 +38,7 @@ impl Group {
     }
 }
 
-/// Команда палитры: что сделать. Исполняет её карточка.
+/// Команда карточки: строка палитры и то, что запускает её сочетание.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Toggle,
@@ -73,27 +73,23 @@ pub struct State {
     pub pinned: bool,
     /// Текущий трек в «Мне нравится»: команда лайка его снимет.
     pub liked: bool,
-    /// Подпись под «Выйти из аккаунта»: «Имя · Плюс» или «Имя · без Плюса». None — аккаунт ещё не загружен.
+    /// Подпись под «Выйти из аккаунта»: «Имя · Плюс» или «Имя · без Плюса».
+    /// None — аккаунт ещё не загружен.
     pub account: Option<String>,
-    /// Эффект визуализатора сейчас: его строка помечена.
-    pub effect: EffectKind,
     /// Текст песни показан: команда его спрячет.
     pub lyrics: bool,
 }
 
+/// Строка команды в палитре.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub cmd: Cmd,
     pub group: Group,
     pub name: &'static str,
-    /// Клавиши справа, по одной на чип: ["Alt", "→"]. Пусто — сочетания нет.
-    pub keys: &'static [&'static str],
     /// Слова, по которым команду тоже можно найти, кроме названия.
     pub words: &'static str,
     /// Вторая строка под названием.
     pub sub: Option<String>,
-    /// Выбрано сейчас: справа пометка «сейчас».
-    pub now: bool,
 }
 
 /// Строка палитры.
@@ -107,41 +103,21 @@ pub enum Found {
 
 /// Все команды по порядку групп.
 pub fn entries(state: &State) -> Vec<Entry> {
-    let cmd = |cmd, group, name, keys, words| Entry {
+    let cmd = |cmd, group, name, words| Entry {
         cmd,
         group,
         name,
-        keys,
         words,
         sub: None,
-        now: false,
     };
     use Cmd::*;
     use Group::*;
     let mut out = vec![
-        cmd(Toggle, Playback, "Играть / пауза", &["Space"], "плей стоп"),
-        cmd(
-            Next,
-            Playback,
-            "Следующий трек",
-            &["Alt", "→"],
-            "вперёд дальше",
-        ),
-        cmd(Prev, Playback, "Предыдущий трек", &["Alt", "←"], "назад"),
-        cmd(
-            SeekForward,
-            Playback,
-            "Вперёд на 10 секунд",
-            &["Alt", "Shift", "→"],
-            "перемотка",
-        ),
-        cmd(
-            SeekBack,
-            Playback,
-            "Назад на 10 секунд",
-            &["Alt", "Shift", "←"],
-            "перемотка",
-        ),
+        cmd(Toggle, Playback, "Играть / пауза", "плей стоп"),
+        cmd(Next, Playback, "Следующий трек", "вперёд дальше"),
+        cmd(Prev, Playback, "Предыдущий трек", "назад"),
+        cmd(SeekForward, Playback, "Вперёд на 10 секунд", "перемотка"),
+        cmd(SeekBack, Playback, "Назад на 10 секунд", "перемотка"),
         cmd(
             Shuffle,
             Playback,
@@ -150,23 +126,10 @@ pub fn entries(state: &State) -> Vec<Entry> {
             } else {
                 "Перемешать"
             },
-            &["Ctrl", "S"],
             "вперемешку случайно перемешивание порядок",
         ),
-        cmd(
-            VolumeUp,
-            Playback,
-            "Громче",
-            &["Alt", "↑"],
-            "громкость звук",
-        ),
-        cmd(
-            VolumeDown,
-            Playback,
-            "Тише",
-            &["Alt", "↓"],
-            "громкость звук",
-        ),
+        cmd(VolumeUp, Playback, "Громче", "громкость звук"),
+        cmd(VolumeDown, Playback, "Тише", "громкость звук"),
         cmd(
             Like,
             Music,
@@ -175,31 +138,12 @@ pub fn entries(state: &State) -> Vec<Entry> {
             } else {
                 "Лайк"
             },
-            &["Ctrl", "L"],
             "нравится сердце",
         ),
-        cmd(
-            Dislike,
-            Music,
-            "Дизлайк",
-            &["Ctrl", "D"],
-            "не нравится пропустить",
-        ),
-        cmd(
-            Own,
-            Music,
-            "Показать твоё",
-            &["↓"],
-            "мои коллекция список волна",
-        ),
-        cmd(Wave, Music, "Включить «Мою волну»", &[], "волна"),
-        cmd(
-            Liked,
-            Music,
-            "Включить «Мне нравится»",
-            &[],
-            "лайки коллекция",
-        ),
+        cmd(Dislike, Music, "Дизлайк", "не нравится пропустить"),
+        cmd(Own, Music, "Показать твоё", "мои коллекция список волна"),
+        cmd(Wave, Music, "Включить «Мою волну»", "волна"),
+        cmd(Liked, Music, "Включить «Мне нравится»", "лайки коллекция"),
         cmd(
             Lyrics,
             Music,
@@ -208,7 +152,6 @@ pub fn entries(state: &State) -> Vec<Entry> {
             } else {
                 "Текст песни"
             },
-            &["Ctrl", "T"],
             "слова лирика караоке",
         ),
         cmd(
@@ -219,46 +162,35 @@ pub fn entries(state: &State) -> Vec<Entry> {
             } else {
                 "Закрепить окно"
             },
-            &["Ctrl", "P"],
             "поверх всех булавка",
         ),
-        cmd(Hide, Window, "Спрятать окно", &["Esc"], "закрыть"),
-        cmd(
-            Quit,
-            Window,
-            "Выйти из minip",
-            &[],
-            "закрыть выход завершить",
-        ),
+        cmd(Hide, Window, "Спрятать окно", "закрыть"),
+        cmd(Quit, Window, "Выйти из minip", "закрыть выход завершить"),
         cmd(
             NextEffect,
             Visualizer,
             "Следующий эффект",
-            &["Tab"],
             "эффект визуализатор",
         ),
         cmd(
             PrevEffect,
             Visualizer,
             "Предыдущий эффект",
-            &["Shift", "Tab"],
             "эффект визуализатор",
         ),
     ];
     // По строке на каждый эффект: сочетания у них нет, его можно назначить.
-    out.extend(EffectKind::ALL.map(|kind| Entry {
-        now: kind == state.effect,
-        ..cmd(
+    out.extend(EffectKind::ALL.map(|kind| {
+        cmd(
             Effect(kind),
             Visualizer,
             kind.label(),
-            &[],
             "эффект визуализатор",
         )
     }));
     out.push(Entry {
         sub: state.account.clone(),
-        ..cmd(Logout, Account, "Выйти из аккаунта", &[], "")
+        ..cmd(Logout, Account, "Выйти из аккаунта", "")
     });
     out
 }
@@ -427,7 +359,6 @@ mod tests {
             pinned: true,
             account: Some("Имя · Плюс".into()),
             liked: true,
-            effect: EffectKind::Scope,
             lyrics: true,
         };
         assert_eq!(name(&off, Cmd::Shuffle), Some("Перемешать"));
@@ -445,11 +376,8 @@ mod tests {
     }
 
     #[test]
-    fn the_visualizer_group_lists_every_effect_and_marks_the_current() {
-        let state = State {
-            effect: EffectKind::Silhouette,
-            ..State::default()
-        };
+    fn the_visualizer_group_lists_every_effect() {
+        let state = State::default();
         let found = find("эффект", &state);
         assert_eq!(
             names(&found),
@@ -462,14 +390,14 @@ mod tests {
                 "Осциллограф"
             ]
         );
-        let now: Vec<Cmd> = found
+        let effects: Vec<Cmd> = found
             .iter()
             .filter_map(|f| match f {
-                Found::Command(e) if e.now => Some(e.cmd),
+                Found::Command(e) if matches!(e.cmd, Cmd::Effect(_)) => Some(e.cmd),
                 _ => None,
             })
             .collect();
-        assert_eq!(now, [Cmd::Effect(EffectKind::Silhouette)]);
+        assert_eq!(effects, EffectKind::ALL.map(Cmd::Effect));
         // Название группы тоже ищется: «визуал» показывает всю группу.
         assert_eq!(find("визуал", &state), found);
     }

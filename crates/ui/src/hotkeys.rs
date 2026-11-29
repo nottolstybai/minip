@@ -78,9 +78,15 @@ const SYMBOLS: [(&str, &str, bool); 40] = [
     ("№", "Digit3", true),
 ];
 
+/// Нажата одна клавиша: без Ctrl, Alt, Shift и Win.
+pub fn plain(keystroke: &Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    !(m.control || m.alt || m.shift || m.platform)
+}
+
 /// Модификаторы и код клавиши W3C для нажатия gpui. None — клавиша, которую
 /// сочетанием не назначить (неизвестная).
-pub fn press(keystroke: &Keystroke) -> Option<(Mods, String)> {
+fn press(keystroke: &Keystroke) -> Option<(Mods, String)> {
     let m = &keystroke.modifiers;
     let mut mods = Mods {
         ctrl: m.control,
@@ -138,9 +144,10 @@ pub enum Recorded {
     Taken(Action),
 }
 
+/// Нажатие во время записи сочетания для `action`. `settings` — чтобы узнать, не
+/// занято ли сочетание другим действием.
 pub fn record(action: Action, keystroke: &Keystroke, settings: &Settings) -> Recorded {
-    let m = &keystroke.modifiers;
-    let bare = !(m.control || m.alt || m.shift || m.platform);
+    let bare = plain(keystroke);
     match keystroke.key.as_str() {
         "escape" if bare => return Recorded::Cancel,
         "backspace" | "delete" if bare => {
