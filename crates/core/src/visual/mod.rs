@@ -165,7 +165,7 @@ mod tests {
         let mut effects = EffectKind::ALL.map(|k| (k, k.build()));
         let mut scene = Scene::default();
         // Две секунды громкого звука, две — одной бочки, потом секунда тишины, пока
-        // всё опадает. Размеры — как в окне, уже и выше.
+        // всё опадает. Размеры — как в карточке, ниже, уже и шире.
         for frame in 0..310 {
             let dt = match frame {
                 0..125 => rig.play(loud),
@@ -174,7 +174,7 @@ mod tests {
             };
             for (kind, effect) in &mut effects {
                 effect.update(&rig.analysis, dt);
-                for (w, h) in [(412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
+                for (w, h) in [(408.0, 100.0), (412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
                     scene.clear();
                     effect.draw(&rig.analysis, w, h, false, &mut scene);
                     let bad = outside(&scene, w, h);
