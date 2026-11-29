@@ -27,9 +27,19 @@ pub const ANDROID_CLIENT: &str = "YandexMusicAndroid/24023621";
 /// Заголовок клиента для сессий «Моей волны»: их сервер отдаёт десктопному клиенту.
 pub const DESKTOP_CLIENT: &str = "YandexMusicDesktopAppWindows/5.126.1";
 
+/// Буфер запроса: запросы у нас — строка адреса и пара заголовков.
+const OUTPUT_BUFFER: usize = 8 * 1024;
+
 /// Общие настройки агентов.
+///
+/// Буферы и запас простаивающих соединений меньше, чем у ureq по умолчанию
+/// (128 КБ + 128 КБ на соединение, до десяти соединений в запасе). Простаивающее
+/// соединение держит свои буферы, пока агентом не воспользуются снова, а между
+/// запросами у плеера проходит целый трек: по умолчанию в памяти так лежало 2,5 МБ.
 fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     Agent::config_builder()
+        .output_buffer_size(OUTPUT_BUFFER)
+        .max_idle_connections_per_host(1)
         .timeout_connect(Some(Duration::from_secs(10)))
         // Так и по умолчанию, но явно: при редиректе токен не уходит на чужой хост.
         .redirect_auth_headers(RedirectAuthHeaders::Never)
@@ -41,6 +51,9 @@ pub fn agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         config()
+            // Ответы API — JSON в десятки килобайт; хостов два-три (API, обложки, вход).
+            .input_buffer_size(32 * 1024)
+            .max_idle_connections(2)
             .timeout_global(Some(Duration::from_secs(30)))
             // Ответы 4xx/5xx читаем сами: в них JSON с описанием ошибки.
             .http_status_as_error(false)
@@ -56,6 +69,10 @@ pub fn media_agent() -> &'static Agent {
     static AGENT: OnceLock<Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         config()
+            // Трек качается с одного хоста; одно соединение в запасе избавляет
+            // следующий трек от нового рукопожатия TLS.
+            .input_buffer_size(64 * 1024)
+            .max_idle_connections(1)
             .timeout_recv_response(Some(Duration::from_secs(15)))
             .timeout_per_read(Some(Duration::from_secs(15)))
             .build()

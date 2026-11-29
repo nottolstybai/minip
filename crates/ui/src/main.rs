@@ -114,6 +114,8 @@ fn main() {
             eprintln!("minip: шрифт: {e}");
         }
         keys::bind(cx);
+        // Цвета карточки, пока нет обложки.
+        cx.set_global(look::Look::default());
 
         let settings = config::load_settings();
 

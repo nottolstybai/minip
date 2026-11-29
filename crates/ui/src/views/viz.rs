@@ -11,7 +11,7 @@ use minip_core::controller::{Changes, Command, Playback};
 use minip_core::visual::{Analysis, Effect, EffectKind, Paint, Scene, Shape};
 
 use crate::host::{Changed, Host};
-use crate::look::{self, SEEK_ZONE, VIZ_HEIGHT, VIZ_INSET, WIDTH};
+use crate::look::{Look, SEEK_ZONE, TRACK, VIZ_HEIGHT, VIZ_INSET, WIDTH};
 
 /// Полосок спектра; эквалайзер складывает их по две в столбик.
 const BARS: usize = 52;
@@ -27,6 +27,10 @@ const BAR: f32 = 3.0;
 
 /// Трек дошёл до новой секунды: пора обновить время на карточке.
 pub struct Second;
+
+/// Нарисован кадр визуализатора. На этих же кадрах движется длинное название:
+/// своих кадров ему не нужно, и на паузе оно стоит вместе с визуализатором.
+pub struct Frame;
 
 pub struct Viz {
     host: Entity<Host>,
@@ -48,7 +52,7 @@ pub struct Viz {
     /// Счётчик для замеров (`--fps`): сколько кадров монитора пришло и сколько
     /// из них нарисовано за секунду.
     meter: Option<Meter>,
-    _changed: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 struct Meter {
@@ -89,6 +93,7 @@ impl Meter {
 }
 
 impl EventEmitter<Second> for Viz {}
+impl EventEmitter<Frame> for Viz {}
 
 impl Viz {
     pub fn new(
@@ -100,6 +105,8 @@ impl Viz {
         let changed = cx.subscribe_in(&host, window, |this, _, event: &Changed, window, cx| {
             this.changed(event.0, window, cx)
         });
+        // Точки красятся цветами обложки: сменились цвета — перерисовать.
+        let look = cx.observe_global::<Look>(|_, cx| cx.notify());
         let mut this = Self {
             host,
             analysis: Analysis::new(BARS),
@@ -114,7 +121,7 @@ impl Viz {
             last_frame: None,
             gap: frame_gap(None),
             meter: meter.then(Meter::new),
-            _changed: changed,
+            _subscriptions: [changed, look],
         };
         this.sync(cx);
         this.compose();
@@ -194,6 +201,7 @@ impl Viz {
             self.effect.update(&self.analysis, dt);
             self.compose();
             self.sync(cx);
+            cx.emit(Frame);
             cx.notify();
         }
         if let Some(meter) = &mut self.meter {
@@ -209,7 +217,7 @@ impl Viz {
             .draw(&self.analysis, W, H, self.frozen, &mut self.scene);
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+    fn paint(&self, bounds: Bounds<Pixels>, look: &Look, window: &mut Window) {
         let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         for (paint, shapes) in self.scene.layers() {
             // Линий у эквалайзера нет; появятся с осциллографом.
@@ -229,7 +237,7 @@ impl Viz {
                     if alpha * fade < FAINT {
                         continue;
                     }
-                    let color = look::accent((x + w / 2.0) / W, alpha * fade);
+                    let color = look.at((x + w / 2.0) / W, alpha * fade);
                     let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
                     window.paint_quad(fill(dot, color).corner_radii(px(radius)));
                 }
@@ -239,17 +247,21 @@ impl Viz {
         // Шкала трека — нижний край визуализатора.
         let y = y0 + VIZ_HEIGHT - BAR;
         let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(BAR)));
-        window.paint_quad(fill(track, look::TRACK).corner_radii(px(BAR / 2.0)));
-        if self.progress > 0.0 {
-            let alpha = if self.frozen { 0.6 } else { 1.0 };
-            let done = Bounds::new(point(px(x0), px(y)), size(px(W * self.progress), px(BAR)));
-            // Тот же градиент, что у точек: заполненная часть кончается его цветом в этом месте.
+        window.paint_quad(fill(track, TRACK).corner_radii(px(BAR / 2.0)));
+        // Заполненная часть — тот же градиент, что у точек. gpui умеет переход только
+        // между двумя цветами, поэтому градиент рисуется по отрезкам между его точками.
+        let alpha = if self.frozen { 0.6 } else { 1.0 };
+        for (from, to, left, right) in look.segments(self.progress, alpha) {
+            let part = Bounds::new(
+                point(px(x0 + W * from), px(y)),
+                size(px(W * (to - from)), px(BAR)),
+            );
             let color = linear_gradient(
                 90.,
-                linear_color_stop(look::accent(0.0, alpha), 0.),
-                linear_color_stop(look::accent(self.progress, alpha), 1.),
+                linear_color_stop(left, 0.),
+                linear_color_stop(right, 1.),
             );
-            window.paint_quad(fill(done, color).corner_radii(px(BAR / 2.0)));
+            window.paint_quad(fill(part, color));
         }
     }
 }
@@ -268,7 +280,7 @@ impl Render for Viz {
                 window.insert_hitbox(zone, HitboxBehavior::Normal)
             },
             move |bounds, zone, window, cx| {
-                this.read(cx).paint(bounds, window);
+                this.read(cx).paint(bounds, cx.global::<Look>(), window);
                 let Some((host, duration)) = seek else { return };
                 window.set_cursor_style(CursorStyle::PointingHand, &zone);
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {

@@ -4784,6 +4784,7 @@ dependencies = [
  "dhat",
  "futures",
  "gpui-kit",
+ "image",
  "minip-core",
  "raw-window-handle",
  "windows-sys 0.61.2",

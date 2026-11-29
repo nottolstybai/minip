@@ -18,9 +18,11 @@ use minip_core::single;
 use minip_core::tray::{Tray, TrayAction};
 
 use crate::host::{Changed, Host};
-use crate::look::{BG, FONT, LINE, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
+use crate::look::{self, FONT, LINE, Look, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
+use crate::views::hero::{self, Hero};
 use crate::views::line::Line;
-use crate::views::now::Now;
+use crate::views::title::Title;
+use crate::views::toast::Toast;
 use crate::views::viz::Viz;
 use crate::{Start, platform};
 
@@ -36,15 +38,25 @@ enum Outside {
     AnotherLaunch,
 }
 
+/// Смена цветов между треками: от прежнего вида к новому.
+struct Fade {
+    from: Look,
+    to: Look,
+    since: Instant,
+}
+
 pub struct Card {
     host: Entity<Host>,
-    now: Entity<Now>,
+    hero: Entity<Hero>,
+    title: Entity<Title>,
     viz: Entity<Viz>,
+    toast: Entity<Toast>,
     line: Entity<Line>,
     input: Entity<InputState>,
     settings: Settings,
     visible: bool,
     pinned: bool,
+    fade: Option<Fade>,
     blur_hidden_at: Option<Instant>,
     hotkeys: Option<Hotkeys>,
     tray: Option<Tray>,
@@ -70,7 +82,9 @@ impl Card {
         let this = cx.weak_entity();
         let line = cx.new(|_| Line::new(this, input.clone()));
         let viz = cx.new(|cx| Viz::new(host.clone(), start.fps, window, cx));
-        let now = cx.new(|cx| Now::new(host.clone(), &viz, pinned, cx));
+        let hero = cx.new(|cx| Hero::new(host.clone(), &viz, pinned, window, cx));
+        let title = cx.new(|cx| Title::new(host.clone(), &viz, title_room(pinned), cx));
+        let toast = cx.new(Toast::new);
 
         let subscriptions = vec![
             cx.subscribe_in(
@@ -85,8 +99,8 @@ impl Card {
                     _ => {}
                 },
             ),
-            cx.subscribe(&host, |card, _, event: &Changed, cx| {
-                card.changed(event.0, cx)
+            cx.subscribe_in(&host, window, |card, _, event: &Changed, window, cx| {
+                card.changed(event.0, window, cx)
             }),
             // Как Spotlight: ушёл в другое окно — карточка прячется. Не прячется
             // закреплённая и экран входа: код вводят в браузере.
@@ -156,33 +170,103 @@ impl Card {
         if start.wave {
             host.update(cx, |host, cx| host.command(Command::StartWave, cx));
         }
-        Self {
+        let mut card = Self {
             host,
-            now,
+            hero,
+            title,
             viz,
+            toast,
             line,
             input,
             settings,
             visible,
             pinned,
+            fade: None,
             blur_hidden_at: None,
             hotkeys,
             tray,
             _subscriptions: subscriptions,
             _outside: outside,
-        }
+        };
+        // Обложка могла прийти раньше окна: цвета — сразу её.
+        card.recolor(window, cx);
+        card
     }
 
     pub fn command(&mut self, command: Command, cx: &mut Context<Self>) {
         self.host.update(cx, |host, cx| host.command(command, cx));
     }
 
-    fn changed(&mut self, changed: Changes, cx: &mut Context<Self>) {
+    fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
         // Новый код входа — сразу в буфер обмена: останется вставить его на сайте.
         if changed.contains(Changes::CODE_ISSUED)
             && let Some(code) = &self.host.read(cx).ctl().login().code
         {
             cx.write_to_clipboard(ClipboardItem::new_string(code.user_code.clone()));
+        }
+        if changed.contains(Changes::COVER) {
+            self.recolor(window, cx);
+        }
+        if changed.contains(Changes::VOLUME) {
+            let level = self.host.read(cx).ctl().volume();
+            self.toast.update(cx, |toast, cx| toast.volume(level, cx));
+        }
+        if changed.contains(Changes::SHUFFLE) {
+            let text = if self.host.read(cx).ctl().shuffle() {
+                "Вперемешку"
+            } else {
+                "По порядку"
+            };
+            self.toast.update(cx, |toast, cx| toast.say(text, cx));
+        }
+    }
+
+    // ——— Цвета ———
+
+    /// Обложка сменилась: плавно перейти к её цветам.
+    fn recolor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let to = match self.host.read(cx).ctl().cover() {
+            Some(cover) => Look::from_palette(&cover.palette),
+            None => Look::default(),
+        };
+        let now = cx.global::<Look>();
+        if self.fade.as_ref().map_or(now, |f| &f.to) == &to {
+            return;
+        }
+        // У спрятанного окна кадров нет: цвета меняются сразу.
+        if !self.visible {
+            self.fade = None;
+            cx.set_global(to);
+            cx.notify();
+            return;
+        }
+        let running = self.fade.is_some();
+        self.fade = Some(Fade {
+            from: now.clone(),
+            to,
+            since: Instant::now(),
+        });
+        if !running {
+            cx.on_next_frame(window, Self::fade_step);
+        }
+    }
+
+    /// Кадр смены цветов. Идут только те 0,3 секунды, что длится смена.
+    fn fade_step(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(fade) = &self.fade else { return };
+        let t = fade.since.elapsed().as_secs_f32() / look::FADE;
+        let look = if t >= 1.0 {
+            fade.to.clone()
+        } else {
+            fade.from.mix(&fade.to, look::smoothstep(t))
+        };
+        // Части, которые красятся этими цветами, следят за ними сами.
+        cx.set_global(look);
+        cx.notify();
+        if t >= 1.0 {
+            self.fade = None;
+        } else {
+            cx.on_next_frame(window, Self::fade_step);
         }
     }
 
@@ -233,8 +317,8 @@ impl Card {
         if self.host.read(cx).ctl().can_shuffle() {
             self.command(Command::ToggleShuffle, cx);
         } else {
-            self.now.update(cx, |now, cx| {
-                now.set_hint("Волна и так подбирается на ходу", cx)
+            self.toast.update(cx, |toast, cx| {
+                toast.say("Волна и так подбирается на ходу", cx)
             });
         }
     }
@@ -244,7 +328,11 @@ impl Card {
         let pinned = self.pinned;
         self.settings.pinned = Some(pinned);
         self.save(|s| s.pinned = Some(pinned));
-        self.now.update(cx, |now, cx| now.set_pinned(pinned, cx));
+        self.hero.update(cx, |hero, cx| hero.set_pinned(pinned, cx));
+        // Булавка занимает конец строки названия: названию остаётся меньше места.
+        self.title
+            .update(cx, |title, cx| title.set_room(title_room(pinned), cx));
+        cx.notify();
     }
 
     // ——— Окно ———
@@ -344,6 +432,13 @@ impl Card {
     }
 }
 
+/// Сколько места в строке шапки достаётся названию: от обложки до края карточки,
+/// а у закреплённого окна — до булавки.
+fn title_room(pinned: bool) -> f32 {
+    let room = look::WIDTH - 2.0 * hero::PAD - hero::COVER - hero::GAP;
+    if pinned { room - hero::PIN_ROOM } else { room }
+}
+
 /// Зарегистрировать глобальные сочетания из настроек. Занятое другой программой
 /// сочетание — не повод не запускаться: оно просто не сработает.
 fn register_hotkeys(settings: &Settings) -> Option<Hotkeys> {
@@ -363,9 +458,23 @@ fn register_hotkeys(settings: &Settings) -> Option<Hotkeys> {
 }
 
 impl Render for Card {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // У каждой части — точный размер: без него gpui не может её кэшировать.
         let viz_bottom = LINE + VIZ_GAP;
+        // Название — в строке шапки справа от обложки, отдельной частью: оно движется.
+        let title = StyleRefinement::default()
+            .absolute()
+            .left(px(hero::PAD + hero::COVER + hero::GAP))
+            .top(px(hero::PAD))
+            .w(px(title_room(self.pinned)))
+            .h(px(hero::TITLE_HEIGHT));
+        // Подсказка — поверх нижних рядов визуализатора, над шкалой трека.
+        let toast = StyleRefinement::default()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(viz_bottom + 8.))
+            .h(px(28.));
         let top = StyleRefinement::default()
             .absolute()
             .top_0()
@@ -387,11 +496,13 @@ impl Render for Card {
         div()
             .size_full()
             .relative()
-            .bg(BG)
+            .bg(cx.global::<Look>().bg)
             .text_color(TEXT)
             .font_family(FONT)
             .child(self.viz.clone().cached(viz))
-            .child(self.now.clone().cached(top))
+            .child(self.hero.clone().cached(top))
+            .child(self.title.clone().cached(title))
+            .child(self.toast.clone().cached(toast))
             .child(self.line.clone().cached(bottom))
     }
 }
