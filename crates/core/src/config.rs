@@ -126,6 +126,11 @@ pub struct Settings {
     pub hotkey_play_pause: Option<String>,
     pub hotkey_next: Option<String>,
     pub hotkey_previous: Option<String>,
+    /// Лайк, дизлайк и громкость без окна; по умолчанию не назначены.
+    pub hotkey_like: Option<String>,
+    pub hotkey_dislike: Option<String>,
+    pub hotkey_volume_up: Option<String>,
+    pub hotkey_volume_down: Option<String>,
     /// Где окно было в последний раз: левый верхний угол. На Windows — физические
     /// пиксели экрана, на macOS — точки.
     pub window: Option<[i32; 2]>,
@@ -151,6 +156,10 @@ impl Settings {
             Action::PlayPause => self.hotkey_play_pause.as_deref(),
             Action::Next => self.hotkey_next.as_deref(),
             Action::Previous => self.hotkey_previous.as_deref(),
+            Action::Like => self.hotkey_like.as_deref(),
+            Action::Dislike => self.hotkey_dislike.as_deref(),
+            Action::VolumeUp => self.hotkey_volume_up.as_deref(),
+            Action::VolumeDown => self.hotkey_volume_down.as_deref(),
         }
     }
 
@@ -170,6 +179,10 @@ impl Settings {
             Action::PlayPause => &mut self.hotkey_play_pause,
             Action::Next => &mut self.hotkey_next,
             Action::Previous => &mut self.hotkey_previous,
+            Action::Like => &mut self.hotkey_like,
+            Action::Dislike => &mut self.hotkey_dislike,
+            Action::VolumeUp => &mut self.hotkey_volume_up,
+            Action::VolumeDown => &mut self.hotkey_volume_down,
         } = spec;
     }
 

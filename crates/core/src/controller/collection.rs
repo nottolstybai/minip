@@ -248,7 +248,7 @@ impl<A: Audio> Controller<A> {
         };
         if tracks.is_empty() {
             // Играть нечего: очередь не трогаем.
-            self.set_notice(Some(Notice::Failed(ErrorKind::Other)));
+            self.set_notice(Some(Notice::Empty));
             return;
         }
         // Вперемешку — и первый трек случайный, а не всегда самый новый лайк.

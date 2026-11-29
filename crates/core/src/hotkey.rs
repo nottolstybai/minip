@@ -17,11 +17,26 @@ pub enum Action {
     PlayPause,
     Next,
     Previous,
+    Like,
+    Dislike,
+    VolumeUp,
+    VolumeDown,
 }
 
 impl Action {
-    pub const COUNT: usize = 4;
+    pub const COUNT: usize = 8;
     pub const ALL: [Action; Action::COUNT] = [
+        Action::ToggleWindow,
+        Action::PlayPause,
+        Action::Next,
+        Action::Previous,
+        Action::Like,
+        Action::Dislike,
+        Action::VolumeUp,
+        Action::VolumeDown,
+    ];
+    /// Что умеет прежний плеер на iced: лайков и громкости у него нет.
+    pub const BASIC: [Action; 4] = [
         Action::ToggleWindow,
         Action::PlayPause,
         Action::Next,
@@ -34,6 +49,10 @@ impl Action {
             Action::PlayPause => "Пауза / продолжить",
             Action::Next => "Следующий трек",
             Action::Previous => "Предыдущий трек",
+            Action::Like => "Лайк",
+            Action::Dislike => "Дизлайк",
+            Action::VolumeUp => "Громче",
+            Action::VolumeDown => "Тише",
         }
     }
 

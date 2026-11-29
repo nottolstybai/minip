@@ -280,7 +280,10 @@ mod tests {
         let state = State::default();
         let found = find("  ", &state);
         assert_eq!(headers(&found), Group::ALL);
-        assert_eq!(found.len(), Group::ALL.len() + entries(&state).len() + 4);
+        assert_eq!(
+            found.len(),
+            Group::ALL.len() + entries(&state).len() + Action::COUNT
+        );
         assert_eq!(found[0], Found::Header(Group::Playback));
         // Под каждым заголовком — только своя группа.
         let mut current = None;
@@ -304,7 +307,16 @@ mod tests {
     #[test]
     fn words_find_commands() {
         let found = find("гром", &State::default());
-        assert_eq!(names(&found), ["# Воспроизведение", "Громче", "Тише"]);
+        assert_eq!(
+            names(&found),
+            [
+                "# Воспроизведение",
+                "Громче",
+                "Тише",
+                "# Глобальные сочетания",
+                "* Громче"
+            ]
+        );
     }
 
     #[test]

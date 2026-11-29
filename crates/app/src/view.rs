@@ -348,7 +348,7 @@ fn search(app: &App) -> Element<'_, Message> {
 /// Настройки: сочетания клавиш и аккаунт.
 fn settings(app: &App) -> Element<'_, Message> {
     let look = &app.look;
-    let hotkeys = column(Action::ALL.into_iter().map(|a| hotkey_row(app, a)));
+    let hotkeys = column(Action::BASIC.into_iter().map(|a| hotkey_row(app, a)));
     let account: Element<_> = match &app.account {
         Some(a) => row![
             text(a.name.as_str())

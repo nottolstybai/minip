@@ -634,6 +634,34 @@ impl Card {
         }
     }
 
+    /// Лайк текущему треку (или снять) — с подсказкой, что вышло.
+    pub(super) fn like(&mut self, cx: &mut Context<Self>) {
+        self.command(Command::ToggleLike, cx);
+        let ctl = self.host.read(cx).ctl();
+        let Some(track) = ctl.current() else { return };
+        let text = if ctl.is_liked(track) {
+            "Добавлено в «Мне нравится»"
+        } else {
+            "Убрано из «Мне нравится»"
+        };
+        self.toast.update(cx, |toast, cx| toast.say(text, cx));
+    }
+
+    /// Дизлайк: трек пропускается, волна запоминает.
+    pub(super) fn dislike(&mut self, cx: &mut Context<Self>) {
+        let ctl = self.host.read(cx).ctl();
+        if ctl.current().is_none() {
+            return;
+        }
+        let text = if ctl.in_wave() {
+            "Дизлайк: волна больше его не поставит"
+        } else {
+            "Дизлайк: трек пропущен"
+        };
+        self.command(Command::Dislike, cx);
+        self.toast.update(cx, |toast, cx| toast.say(text, cx));
+    }
+
     pub fn toggle_shuffle(&mut self, cx: &mut Context<Self>) {
         if self.host.read(cx).ctl().can_shuffle() {
             self.command(Command::ToggleShuffle, cx);
@@ -732,14 +760,26 @@ impl Card {
             Outside::Hotkey(HotkeyAction::PlayPause) => self.command(Command::Toggle, cx),
             Outside::Hotkey(HotkeyAction::Next) => self.command(Command::Next, cx),
             Outside::Hotkey(HotkeyAction::Previous) => self.command(Command::Prev, cx),
+            Outside::Hotkey(HotkeyAction::Like) => self.like(cx),
+            Outside::Hotkey(HotkeyAction::Dislike) => self.dislike(cx),
+            Outside::Hotkey(HotkeyAction::VolumeUp) => self.command(Command::VolumeBy(0.05), cx),
+            Outside::Hotkey(HotkeyAction::VolumeDown) => self.command(Command::VolumeBy(-0.05), cx),
             Outside::Tray(TrayAction::Toggle)
                 if !self.visible
                     && self
                         .blur_hidden_at
                         .is_some_and(|t| t.elapsed() < BLUR_CLICK) => {}
             Outside::Tray(TrayAction::Toggle) if self.visible => self.hide(window, cx),
-            Outside::Tray(TrayAction::Toggle | TrayAction::Show | TrayAction::Settings)
-            | Outside::AnotherLaunch => self.show(window, cx),
+            // «Настройки» в трее — палитра сразу на сочетаниях.
+            Outside::Tray(TrayAction::Settings) => {
+                self.show(window, cx);
+                if self.host.read(cx).ctl().signed_in() {
+                    self.open_hotkeys(window, cx);
+                }
+            }
+            Outside::Tray(TrayAction::Toggle | TrayAction::Show) | Outside::AnotherLaunch => {
+                self.show(window, cx)
+            }
             Outside::Tray(TrayAction::Quit) => self.quit(window, cx),
         }
     }

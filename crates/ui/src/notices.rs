@@ -51,6 +51,7 @@ fn error(text: &str) -> Message {
 fn notice_text(notice: Notice) -> &'static str {
     match notice {
         Notice::TrackFailed => "Трек не загрузился — играю следующий",
+        Notice::Empty => "Здесь пока пусто",
         Notice::Failed(ErrorKind::Audio) => "Нет звука: не получилось открыть устройство",
         Notice::Failed(ErrorKind::Network) => "Нет связи",
         Notice::Failed(ErrorKind::Server) => "Сервер не ответил",

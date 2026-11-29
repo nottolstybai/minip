@@ -1313,7 +1313,7 @@ fn an_empty_collection_says_so_and_keeps_the_queue() {
     let mut gone = tracks(&["5"]);
     gone[0].available = false;
     rig.done(Done::Collection(seq, Source::Liked, Ok(gone)));
-    assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Other)));
+    assert_eq!(rig.c.notice(), Some(Notice::Empty));
     assert_eq!(
         rig.c.queue().source(),
         Some(&Source::Search { query: "x".into() })

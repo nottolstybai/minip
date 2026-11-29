@@ -79,6 +79,8 @@ pub enum Notice {
     Failed(ErrorKind),
     /// Трек не загрузился, играет следующий.
     TrackFailed,
+    /// Играть нечего: в «Мне нравится» или плейлисте нет доступных треков.
+    Empty,
 }
 
 #[derive(Debug, Default)]

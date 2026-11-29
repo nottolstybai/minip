@@ -574,6 +574,7 @@ mod ctl {
                 "! {}",
                 match n {
                     Notice::TrackFailed => "трек не загрузился".to_string(),
+                    Notice::Empty => "пусто".to_string(),
                     Notice::Failed(kind) => format!("не вышло: {kind:?}"),
                 }
             );

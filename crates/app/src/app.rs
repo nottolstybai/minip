@@ -442,6 +442,8 @@ impl App {
             Message::Hotkey(Action::PlayPause) => self.update(Message::Toggle),
             Message::Hotkey(Action::Next) => self.update(Message::Next),
             Message::Hotkey(Action::Previous) => self.update(Message::Prev),
+            // Лайков и громкости в этом плеере нет; в настройках он их и не показывает.
+            Message::Hotkey(_) => Task::none(),
             Message::Tray(TrayAction::Settings) if self.api.is_some() => {
                 let show = self.show();
                 Task::batch([show, self.set_panel(Panel::Settings)])
