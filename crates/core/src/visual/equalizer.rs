@@ -27,19 +27,6 @@ pub(crate) struct Equalizer {
     peaks: Vec<f32>,
 }
 
-fn columns(bars: &[f32]) -> usize {
-    bars.len().div_ceil(PER_COLUMN)
-}
-
-/// Уровень столбика `c`: самая громкая из его полосок.
-fn level(bars: &[f32], c: usize) -> f32 {
-    bars.iter()
-        .skip(c * PER_COLUMN)
-        .take(PER_COLUMN)
-        .copied()
-        .fold(0.0, f32::max)
-}
-
 impl Effect for Equalizer {
     fn update(&mut self, a: &Analysis, dt: f32) {
         let bars = a.bars();
@@ -96,6 +83,20 @@ impl Effect for Equalizer {
     fn settled(&self) -> bool {
         self.peaks.iter().all(|&p| p <= PEAK_MIN)
     }
+}
+
+/// Сколько столбиков из `bars` полосок.
+fn columns(bars: &[f32]) -> usize {
+    bars.len().div_ceil(PER_COLUMN)
+}
+
+/// Уровень столбика `c`: самая громкая из его полосок.
+fn level(bars: &[f32], c: usize) -> f32 {
+    bars.iter()
+        .skip(c * PER_COLUMN)
+        .take(PER_COLUMN)
+        .copied()
+        .fold(0.0, f32::max)
 }
 
 #[cfg(test)]
