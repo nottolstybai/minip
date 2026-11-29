@@ -138,7 +138,13 @@ impl Card {
         }
         let pinned = start.pinned || settings.pinned();
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(line::PLACEHOLDER));
+        // Без контекстного меню: в маленьком окне оно вылезает за край, а вставить
+        // и так можно через Ctrl+V.
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(line::PLACEHOLDER)
+                .context_menu(false)
+        });
         let this = cx.weak_entity();
         let line = cx.new(|cx| Line::new(this, input.clone(), cx));
         let effect = viz::card_effect(settings.effect());

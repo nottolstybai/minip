@@ -266,7 +266,8 @@ pub fn headline(c: &Controller) -> (SharedString, SharedString) {
     }
 }
 
-/// Откуда играет и где трек сейчас: «Моя волна · 0:42 / 3:29 · пауза».
+/// Откуда играет и где трек сейчас: «Моя волна · 0:42 / 3:29». Пауза видна и так:
+/// визуализатор застывает и тускнеет.
 fn sub_line(c: &Controller) -> Option<SharedString> {
     let track = c.current()?;
     let mut s = String::new();
@@ -293,11 +294,9 @@ fn sub_line(c: &Controller) -> Option<SharedString> {
                 clock(c.position().as_millis() as u64),
                 clock(track.duration_ms)
             );
-            s.push_str(match state {
-                Playback::Paused => " · пауза",
-                Playback::Idle => " · конец очереди",
-                _ => "",
-            });
+            if state == Playback::Idle {
+                s.push_str(" · конец очереди");
+            }
         }
     }
     Some(s.into())

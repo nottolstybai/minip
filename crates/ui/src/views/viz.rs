@@ -27,6 +27,14 @@ const FADE: f32 = 0.45 * VIZ_HEIGHT;
 const FAINT: f32 = 0.02;
 /// Толщина шкалы трека.
 const BAR: f32 = 3.0;
+const BAR_HOVER: f32 = 5.0;
+/// Под мышью: докуда перемотает клик.
+const HOVER: Rgba = Rgba {
+    r: 1.0,
+    g: 1.0,
+    b: 1.0,
+    a: 0.3,
+};
 /// Во сколько раз гаснет картинка под списком.
 const DIM: f32 = 0.18;
 
@@ -97,6 +105,8 @@ pub struct Viz {
     seekable: bool,
     /// Поверх лежит список: картинка приглушена, шкала не перематывает.
     dim: bool,
+    /// Мышь над шкалой трека: докуда перемотает клик (0..1).
+    hover: Option<f32>,
     /// Сколько трека сыграно, 0..1.
     progress: f32,
     duration: Duration,
@@ -177,6 +187,7 @@ impl Viz {
             frozen: false,
             seekable: false,
             dim: false,
+            hover: None,
             progress: 0.0,
             duration: Duration::ZERO,
             second: 0,
@@ -193,9 +204,20 @@ impl Viz {
     }
 
     /// Приглушить картинку под списком или вернуть как была.
+    /// Мышь над шкалой: шкала толще и светлым — докуда перемотает клик.
+    fn set_hover(&mut self, hover: Option<f32>, cx: &mut Context<Self>) {
+        // По пикселю шкалы: не перерисовывать на каждое движение мыши внутри него.
+        let hover = hover.map(|h| (h * W).round() / W);
+        if self.hover != hover {
+            self.hover = hover;
+            cx.notify();
+        }
+    }
+
     pub fn set_dim(&mut self, dim: bool, cx: &mut Context<Self>) {
         if self.dim != dim {
             self.dim = dim;
+            self.hover = None;
             cx.notify();
         }
     }
@@ -334,21 +356,35 @@ impl Viz {
             }
         }
 
-        // Шкала трека — нижний край визуализатора.
-        let y = y0 + VIZ_HEIGHT - BAR;
-        let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(BAR)));
+        // Шкала трека — нижний край визуализатора. Под мышью она толще.
+        let bar = if self.hover.is_some() { BAR_HOVER } else { BAR };
+        let y = y0 + VIZ_HEIGHT - bar;
+        let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(bar)));
         let rail = Rgba {
             a: TRACK.a * dim,
             ..TRACK
         };
-        window.paint_quad(fill(track, rail).corner_radii(px(BAR / 2.0)));
+        window.paint_quad(fill(track, rail).corner_radii(px(bar / 2.0)));
+        // Светлым — от места, где трек сейчас, до места под мышью.
+        if let Some(at) = self.hover {
+            let (from, to) = if at > self.progress {
+                (self.progress, at)
+            } else {
+                (at, self.progress)
+            };
+            let span = Bounds::new(
+                point(px(x0 + W * from), px(y)),
+                size(px(W * (to - from)), px(bar)),
+            );
+            window.paint_quad(fill(span, HOVER).corner_radii(px(bar / 2.0)));
+        }
         // Заполненная часть — тот же градиент, что у точек. gpui умеет переход только
         // между двумя цветами, поэтому градиент рисуется по отрезкам между его точками.
         let alpha = if self.frozen { 0.6 } else { 1.0 } * dim;
         for (from, to, left, right) in look.segments(self.progress, alpha) {
             let part = Bounds::new(
                 point(px(x0 + W * from), px(y)),
-                size(px(W * (to - from)), px(BAR)),
+                size(px(W * (to - from)), px(bar)),
             );
             let color = linear_gradient(
                 90.,
@@ -493,6 +529,7 @@ impl Render for Viz {
             },
             move |bounds, zones, window, cx| {
                 this.read(cx).paint(bounds, cx.global::<Look>(), window);
+                let viz = this.clone();
                 let Some((art, zone)) = zones else {
                     return;
                 };
@@ -510,6 +547,19 @@ impl Render for Viz {
                     return;
                 };
                 window.set_cursor_style(CursorStyle::PointingHand, &zone);
+                // Мышь над шкалой: показать, докуда перемотает клик.
+                let over = zone.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Bubble {
+                        return;
+                    }
+                    let at = over.is_hovered(window).then(|| {
+                        (f32::from(event.position.x - over.bounds.origin.x)
+                            / f32::from(over.bounds.size.width))
+                        .clamp(0.0, 1.0)
+                    });
+                    viz.update(cx, |viz, cx| viz.set_hover(at, cx));
+                });
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble
                         && event.button == MouseButton::Left
