@@ -17,7 +17,9 @@
 #![allow(dead_code)]
 
 mod card;
+mod commands;
 mod host;
+mod hotkeys;
 mod icons;
 mod keys;
 mod look;
