@@ -380,7 +380,16 @@ fn paint_dots(shapes: &[Shape], alpha: f32, x0: f32, y0: f32, look: &Look, windo
             }
             let color = look.at((x + w / 2.0) / W, a);
             let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
-            window.paint_quad(fill(dot, color).corner_radii(px(radius)));
+            // Круг — прозрачный квадрат с рамкой шириной в радиус: рамка закрашивает
+            // его целиком. Залитый скруглённый квадрат gpui режет на пять (середину
+            // и четыре полосы с краями), а у такого середины нет, и он остаётся
+            // одной фигурой: точки эквалайзера втрое дешевле, 80 → 27 мкс на кадр.
+            window.paint_quad(
+                fill(dot, Hsla::transparent_black())
+                    .corner_radii(px(radius))
+                    .border_widths(px(radius))
+                    .border_color(color),
+            );
         }
     });
 }
@@ -410,7 +419,7 @@ fn gradient(look: &Look, alpha: f32) -> Background {
     )
 }
 
-/// Ломаные слоя линий — одним путём. None — линий в слое нет.
+/// Линии слоя — одним путём. None — линий в слое нет.
 fn lines(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, width: f32) -> Option<Path> {
     let mut path = PathBuilder::stroke(px(width));
     // Как обещает сцена: стыки срезаны, концы круглые — линия не выходит за свои
@@ -422,19 +431,41 @@ fn lines(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32, width: f32) -> Optio
     let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
     let mut any = false;
     for shape in shapes {
-        let Shape::Line { points } = shape else {
+        let Shape::Line { points, smooth } = shape else {
             continue;
         };
-        let Some((&first, rest)) = scene.points(points).split_first() else {
-            continue;
-        };
-        path.move_to(at(first));
+        any |= trace(&mut path, scene.points(points), *smooth, at);
+    }
+    any.then(|| path.build().ok()).flatten()
+}
+
+/// Провести путь по точкам фигуры: ломаной или гладкой кривой по ним как по опорам
+/// ([`Shape::smooth`]). Гладкая — одна квадратичная кривая на изгиб: путь gpui
+/// стоит тем больше, чем больше в нём кривых, а ломаной на ту же плавность нужно
+/// в несколько раз больше отрезков. false — точек нет.
+fn trace(
+    path: &mut PathBuilder,
+    points: &[[f32; 2]],
+    smooth: bool,
+    at: impl Fn([f32; 2]) -> Point<Pixels>,
+) -> bool {
+    let Some((&first, rest)) = points.split_first() else {
+        return false;
+    };
+    path.move_to(at(first));
+    if !smooth || points.len() < 3 {
         for &p in rest {
             path.line_to(at(p));
         }
-        any = true;
+        return true;
     }
-    any.then(|| path.build().ok()).flatten()
+    let mid = |[ax, ay]: [f32; 2], [bx, by]: [f32; 2]| [(ax + bx) / 2.0, (ay + by) / 2.0];
+    path.line_to(at(mid(points[0], points[1])));
+    for pair in points[1..].windows(2) {
+        path.curve_to(at(mid(pair[0], pair[1])), at(pair[0]));
+    }
+    path.line_to(at(points[points.len() - 1]));
+    true
 }
 
 /// Области слоя заливки — одним путём: каждая — кривая, замкнутая вниз до нижнего
@@ -447,17 +478,14 @@ fn areas(scene: &Scene, shapes: &[Shape], x0: f32, y0: f32) -> Option<Path> {
     let at = |[x, y]: [f32; 2]| point(px(x0 + x), px(y0 + y));
     let mut any = false;
     for shape in shapes {
-        let Shape::Area { points } = shape else {
+        let Shape::Area { points, smooth } = shape else {
             continue;
         };
         let points = scene.points(points);
         let (Some(&first), Some(&last)) = (points.first(), points.last()) else {
             continue;
         };
-        path.move_to(at(first));
-        for &p in &points[1..] {
-            path.line_to(at(p));
-        }
+        trace(&mut path, points, *smooth, at);
         path.line_to(at([last[0], H]));
         path.line_to(at([first[0], H]));
         path.close();

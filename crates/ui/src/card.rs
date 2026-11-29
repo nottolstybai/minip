@@ -102,6 +102,8 @@ pub struct Card {
     login: Entity<Login>,
     input: Entity<InputState>,
     mode: Mode,
+    /// Ключ `--liked`: включить «Мне нравится», когда придёт аккаунт.
+    liked_on_account: bool,
     /// Идёт запись глобального сочетания в палитре.
     recording: Option<palette::Recording>,
     /// Сочетания команд карточки: по умолчанию и свои из настроек.
@@ -147,7 +149,7 @@ impl Card {
         });
         let this = cx.weak_entity();
         let line = cx.new(|cx| Line::new(this, input.clone(), cx));
-        let effect = settings.effect();
+        let effect = start.effect.unwrap_or_else(|| settings.effect());
         let viz = cx.new(|cx| Viz::new(host.clone(), effect, start.fps, window, cx));
         let hero = cx.new(|cx| Hero::new(host.clone(), &viz, pinned, window, cx));
         let glow = cx.new(Glow::new);
@@ -280,6 +282,7 @@ impl Card {
             login,
             input,
             mode: Mode::Player,
+            liked_on_account: start.liked,
             recording: None,
             bindings: Bindings::load(&settings.keys),
             hotkey_errors,
@@ -305,6 +308,15 @@ impl Card {
     }
 
     fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        // `--liked`: «Мне нравится» играет, как только известен аккаунт (до него
+        // контроллер не знает, чьи это лайки).
+        if self.liked_on_account
+            && changed.contains(Changes::ACCOUNT)
+            && self.host.read(cx).ctl().account().is_some()
+        {
+            self.liked_on_account = false;
+            self.command(Command::PlayLiked, cx);
+        }
         // Новый код входа — сразу в буфер обмена: останется вставить его на сайте.
         if changed.contains(Changes::CODE_ISSUED)
             && let Some(code) = &self.host.read(cx).ctl().login().code

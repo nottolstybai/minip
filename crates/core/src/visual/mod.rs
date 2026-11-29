@@ -130,7 +130,8 @@ mod tests {
                 let (x0, y0, x1, y1) = match shape {
                     Shape::Rect { x, y, w, h, .. } => (*x, *y, x + w, y + h),
                     // Область замкнута по нижнему краю холста: она внутри, если внутри её кривая.
-                    Shape::Line { points } | Shape::Area { points } => {
+                    // Гладкая кривая не выходит из прямоугольника опор: хватит проверить их.
+                    Shape::Line { points, .. } | Shape::Area { points, .. } => {
                         scene.points(points).iter().fold(
                             (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
                             |(x0, y0, x1, y1), &[x, y]| {

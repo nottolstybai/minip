@@ -8,8 +8,6 @@ use super::{Analysis, Effect, Scene};
 /// Точек кривой: соседние полоски спектра усредняются. Так кривая мягче полосок,
 /// а её изгибы ещё видны.
 const POINTS: usize = 26;
-/// На сколько отрезков ломаной делится каждый изгиб кривой.
-const BEND: usize = 5;
 /// Раз в столько секунд кривая снимается в историю.
 const SNAPSHOT: f32 = 0.07;
 /// Сколько снимков помнится.
@@ -91,32 +89,12 @@ fn resample(bars: &[f32]) -> [f32; POINTS] {
     out
 }
 
-/// Сглаженная кривая через высоты `ys` (в пикселях), от `x0` до `x1`. Как
-/// `quadraticCurveTo` по серединам в прототипе: кривая идёт через середины между
-/// соседними точками, а сами точки тянут её к себе. Изгиб квадратичный, у нас он
-/// ломаная из [`BEND`] отрезков. Кривая не выходит из прямоугольника своих точек.
+/// Опоры гладкой кривой через высоты `ys` (в пикселях), от `x0` до `x1`: кривую по
+/// ним, как `quadraticCurveTo` по серединам в прототипе, проводит интерфейс
+/// ([`crate::visual::Shape::smooth`]).
 fn ridge(ys: [f32; POINTS], x0: f32, x1: f32) -> impl Iterator<Item = [f32; 2]> {
     let step = (x1 - x0) / (POINTS - 1) as f32;
-    let at = move |j: usize| [x0 + j as f32 * step, ys[j]];
-    let mid = move |j: usize| {
-        let ([ax, ay], [bx, by]) = (at(j), at(j + 1));
-        [(ax + bx) / 2.0, (ay + by) / 2.0]
-    };
-    let bends = (1..POINTS - 1).flat_map(move |j| {
-        let (from, via, to) = (mid(j - 1), at(j), mid(j));
-        (1..=BEND).map(move |k| {
-            let t = k as f32 / BEND as f32;
-            let (a, b, c) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t), t * t);
-            [
-                a * from[0] + b * via[0] + c * to[0],
-                a * from[1] + b * via[1] + c * to[1],
-            ]
-        })
-    });
-    once(at(0))
-        .chain(once(mid(0)))
-        .chain(bends)
-        .chain(once(at(POINTS - 1)))
+    (0..POINTS).map(move |j| [x0 + j as f32 * step, ys[j]])
 }
 
 impl Effect for Silhouette {
@@ -152,13 +130,13 @@ impl Effect for Silhouette {
                 values.map(|v| (h - lift - (v.clamp(0.0, 1.0) * room * REACH).max(FLOOR)).max(pad));
             let (x0, x1) = (pad, w - pad);
             // Заливка — до самых краёв холста, хотя линия от них отступает.
-            out.fill(dim * tone.fill).area(
+            out.fill(dim * tone.fill).smooth_area(
                 once([0.0, ys[0]])
                     .chain(ridge(ys, x0, x1))
                     .chain(once([w, ys[POINTS - 1]])),
             );
             out.stroke(dim * tone.line, tone.width)
-                .line(ridge(ys, x0, x1));
+                .smooth_line(ridge(ys, x0, x1));
         }
     }
 
@@ -184,7 +162,8 @@ mod tests {
                 let points = shapes
                     .iter()
                     .map(|s| match s {
-                        Shape::Line { points } | Shape::Area { points } => {
+                        Shape::Line { points, smooth } | Shape::Area { points, smooth } => {
+                            assert!(smooth, "кривые силуэта гладкие");
                             scene.points(points).to_vec()
                         }
                         Shape::Rect { .. } => panic!("у силуэта нет прямоугольников"),
@@ -249,11 +228,12 @@ mod tests {
             ]
         );
 
-        // Кривая плавная: изгибы поделены на отрезки, и она идёт только вправо.
+        // Кривая гладкая: опора на каждую точку спектра (у заливки ещё края
+        // холста), и идёт она только вправо.
         for (_, figures) in shapes(&scene) {
             assert_eq!(figures.len(), 1, "в слое одна фигура");
             let line = &figures[0];
-            assert!(line.len() >= 2 + (POINTS - 2) * BEND);
+            assert!(line.len() >= POINTS);
             assert!(line.windows(2).all(|p| p[0][0] < p[1][0]));
         }
     }

@@ -2,7 +2,9 @@
 //!
 //! Ключи запуска — для замеров (`scripts/measure.ps1`), в обычной жизни не нужны:
 //! `--pinned` — закрепить (окно не спрячется, когда фокус уйдёт), `--hidden` — не
-//! показывать окно, `--wave` — сразу включить «Мою волну», `--inactive` — показать
+//! показывать окно, `--wave` — сразу включить «Мою волну» (волна шлёт Яндексу отзывы
+//! и меняет рекомендации; для замеров лучше `--liked` — «Мне нравится»), `--effect
+//! equalizer|silhouette|scope` — эффект визуализатора, `--inactive` — показать
 //! окно, не отдавая ему фокус (неактивному окну gpui даёт около 30 кадров: так
 //! живёт закреплённая карточка, пока работаешь в другом окне), `--fps` — раз в секунду
 //! писать в stderr, сколько кадров монитора пришло и сколько нарисовано, `--quit-after N`
@@ -35,6 +37,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::*;
 use minip_core::config;
 use minip_core::single::{self, Claim};
+use minip_core::visual::EffectKind;
 
 use crate::card::Card;
 use crate::host::Host;
@@ -55,6 +58,10 @@ pub struct Start {
     pub pinned: bool,
     pub hidden: bool,
     pub wave: bool,
+    /// Включить «Мне нравится», как только придёт аккаунт.
+    pub liked: bool,
+    /// Эффект визуализатора вместо того, что в настройках (настройки не меняются).
+    pub effect: Option<EffectKind>,
     pub inactive: bool,
     pub fps: bool,
 }
@@ -73,6 +80,11 @@ fn main() {
         pinned: has("--pinned"),
         hidden: has("--hidden"),
         wave: has("--wave"),
+        liked: has("--liked"),
+        effect: args
+            .iter()
+            .position(|a| a == "--effect")
+            .and_then(|i| EffectKind::from_id(args.get(i + 1)?)),
         inactive: has("--inactive"),
         fps: has("--fps"),
     };
