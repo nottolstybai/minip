@@ -1,4 +1,5 @@
-//! Где лежат файлы приложения и постоянный id устройства.
+//! Файлы приложения: папка настроек, постоянный id устройства, сохранённый вход
+//! и настройки.
 
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
@@ -11,6 +12,11 @@ use crate::Result;
 use crate::hotkey::Action;
 use crate::visual::EffectKind;
 
+const DEVICE_FILE: &str = "device";
+const TOKEN_FILE: &str = "token.json";
+const SETTINGS_FILE: &str = "settings.json";
+const SETTINGS_TMP: &str = "settings.json.tmp";
+
 /// Папка настроек: `%APPDATA%\minip\config` на Windows,
 /// `~/Library/Application Support/minip` на macOS, `~/.config/minip` на Linux.
 pub fn dir() -> PathBuf {
@@ -19,8 +25,9 @@ pub fn dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(".").join(crate::APP_NAME))
 }
 
-/// Раньше программа называлась yminip: перенести её папку настроек (вход, id
-/// устройства, настройки) под новое имя один раз, чтобы не входить заново.
+/// Перенести папку настроек старого имени программы, yminip (вход, id устройства,
+/// настройки), под новое, чтобы не входить заново. Если новая папка уже есть, ничего
+/// не делает.
 pub fn migrate_old_name() {
     let new = dir();
     if new.exists() {
@@ -54,7 +61,7 @@ pub fn device_id() -> &'static str {
 }
 
 fn load_or_create_device_id() -> String {
-    let path = dir().join("device");
+    let path = dir().join(DEVICE_FILE);
     if let Ok(id) = std::fs::read_to_string(&path) {
         let id = id.trim();
         if id.len() == 32 && id.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -96,24 +103,21 @@ impl std::fmt::Debug for SavedToken {
     }
 }
 
-/// Пока токен лежит файлом в папке настроек. В приложении для Windows и macOS он
-/// переедет в системное хранилище (Диспетчер учётных данных, Связка ключей).
+/// Вход лежит файлом в папке настроек. Системное хранилище (Диспетчер учётных
+/// данных, Связка ключей) задумано, но не сделано.
 pub fn load_token() -> Option<SavedToken> {
-    let text = std::fs::read_to_string(dir().join("token.json")).ok()?;
+    let text = std::fs::read_to_string(dir().join(TOKEN_FILE)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
 pub fn save_token(token: &SavedToken) -> Result<()> {
     std::fs::create_dir_all(dir())?;
-    std::fs::write(
-        dir().join("token.json"),
-        serde_json::to_string_pretty(token)?,
-    )?;
+    std::fs::write(dir().join(TOKEN_FILE), serde_json::to_string_pretty(token)?)?;
     Ok(())
 }
 
 pub fn clear_token() {
-    let _ = std::fs::remove_file(dir().join("token.json"));
+    let _ = std::fs::remove_file(dir().join(TOKEN_FILE));
 }
 
 /// Настройки, которые меняет пользователь или само приложение.
@@ -213,7 +217,7 @@ impl Settings {
 /// Прочитать настройки. Ok(None) — файла нет; Err — файл испорчен (например, опечатка
 /// при ручной правке): такой файл нельзя молча затирать настройками по умолчанию.
 fn read_settings() -> Result<Option<Settings>> {
-    match std::fs::read_to_string(dir().join("settings.json")) {
+    match std::fs::read_to_string(dir().join(SETTINGS_FILE)) {
         Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
@@ -240,9 +244,9 @@ pub fn update_settings(current: &Settings, change: impl Fn(&mut Settings)) -> Re
 /// Записать через временный файл: оборванная запись не оставит полфайла.
 fn save_settings(s: &Settings) -> Result<()> {
     std::fs::create_dir_all(dir())?;
-    let tmp = dir().join("settings.json.tmp");
+    let tmp = dir().join(SETTINGS_TMP);
     std::fs::write(&tmp, serde_json::to_string_pretty(s)?)?;
-    std::fs::rename(&tmp, dir().join("settings.json"))?;
+    std::fs::rename(&tmp, dir().join(SETTINGS_FILE))?;
     Ok(())
 }
 

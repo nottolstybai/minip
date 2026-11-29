@@ -1,4 +1,4 @@
-//! Данные, которые ядро отдаёт интерфейсу.
+//! Данные, которые ядро отдаёт интерфейсу, и их разбор из ответов Яндекса.
 
 use serde_json::Value;
 
@@ -32,12 +32,11 @@ impl Track {
 
     /// Адрес обложки размером `size`×`size` пикселей.
     pub fn cover_url(&self, size: u32) -> Option<String> {
-        cover_url(self.cover_uri.as_deref()?, size)
+        Some(cover_url(self.cover_uri.as_deref()?, size))
     }
 
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
         let id = id_of(v.get("id")?)?;
-        let album_id = v.pointer("/albums/0/id").and_then(id_of);
         let artists = v
             .get("artists")
             .and_then(Value::as_array)
@@ -47,47 +46,27 @@ impl Track {
                     .collect()
             })
             .unwrap_or_default();
-        let cover_uri = v
-            .get("coverUri")
-            .or_else(|| v.pointer("/albums/0/coverUri"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
         Some(Self {
             id,
-            album_id,
-            title: tidy(v.get("title").and_then(Value::as_str).unwrap_or_default()),
-            version: v
-                .get("version")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
+            album_id: v.pointer("/albums/0/id").and_then(id_of),
+            title: title(v),
+            version: non_empty(v.get("version")),
             artists,
-            cover_uri,
+            cover_uri: non_empty(
+                v.get("coverUri")
+                    .or_else(|| v.pointer("/albums/0/coverUri")),
+            ),
             duration_ms: v.get("durationMs").and_then(Value::as_u64).unwrap_or(0),
             available: v.get("available").and_then(Value::as_bool).unwrap_or(true),
         })
     }
 }
 
-/// id в ответах Яндекса приходит то строкой, то числом.
-pub(crate) fn id_of(v: &Value) -> Option<String> {
-    match v {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-/// Схлопнуть пробелы: в каталоге встречается «Missy  Elliott».
-fn tidy(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
 #[derive(Debug, Clone)]
 pub struct Account {
     pub uid: String,
     pub login: String,
+    /// Имя для показа; если его нет — логин.
     pub name: String,
     pub has_plus: bool,
 }
@@ -106,25 +85,22 @@ pub struct Playlist {
 impl Playlist {
     /// Адрес обложки размером `size`×`size` пикселей.
     pub fn cover_url(&self, size: u32) -> Option<String> {
-        cover_url(self.cover_uri.as_deref()?, size)
+        Some(cover_url(self.cover_uri.as_deref()?, size))
     }
 
     pub(crate) fn from_json(v: &Value) -> Option<Self> {
         let kind = v.get("kind")?.as_u64()?;
-        // Обложка своего плейлиста — картинка (`uri`), собранного из треков — мозаика
-        // (`itemsUri`); у пустого её нет, тогда берём картинку для ссылок.
-        let cover_uri = v
-            .pointer("/cover/uri")
-            .or_else(|| v.pointer("/cover/itemsUri/0"))
-            .or_else(|| v.get("ogImage"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
         Some(Self {
             kind,
-            title: tidy(v.get("title").and_then(Value::as_str).unwrap_or_default()),
+            title: title(v),
             track_count: v.get("trackCount").and_then(Value::as_u64).unwrap_or(0) as u32,
-            cover_uri,
+            // Обложка своего плейлиста — картинка (`uri`), собранного из треков — мозаика
+            // (`itemsUri`); у пустого её нет, тогда берём картинку для ссылок.
+            cover_uri: non_empty(
+                v.pointer("/cover/uri")
+                    .or_else(|| v.pointer("/cover/itemsUri/0"))
+                    .or_else(|| v.get("ogImage")),
+            ),
         })
     }
 }
@@ -202,11 +178,37 @@ pub struct StreamInfo {
     pub bitrate_kbps: u32,
 }
 
+/// id в ответах Яндекса приходит то строкой, то числом.
+pub(crate) fn id_of(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+/// Поле `title` с [`tidy`]; нет поля — пустая строка.
+fn title(v: &Value) -> String {
+    tidy(v.get("title").and_then(Value::as_str).unwrap_or_default())
+}
+
+/// Непустая строка или None: Яндекс шлёт и пустые строки вместо отсутствия поля.
+fn non_empty(v: Option<&Value>) -> Option<String> {
+    v.and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
+/// Схлопнуть пробелы: в каталоге встречается «Missy  Elliott».
+fn tidy(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// Адрес обложки из шаблона Яндекса (`%%` вместо размера, иногда без схемы).
-fn cover_url(uri: &str, size: u32) -> Option<String> {
-    Some(format!(
+fn cover_url(uri: &str, size: u32) -> String {
+    format!(
         "https://{}",
         uri.trim_start_matches("https://")
             .replace("%%", &format!("{size}x{size}"))
-    ))
+    )
 }

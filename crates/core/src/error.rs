@@ -1,3 +1,5 @@
+//! Ошибка ядра: вид (по нему решают, что делать) и текст для человека.
+
 use std::fmt;
 
 /// Что пошло не так: по этому интерфейс решает, что делать (войти заново, повторить…).
@@ -23,11 +25,6 @@ pub struct Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// Начало длинного ответа сервера для сообщения об ошибке.
-pub(crate) fn short(s: &str) -> String {
-    s.chars().take(200).collect()
-}
 
 impl Error {
     pub fn new(kind: ErrorKind, msg: impl Into<String>) -> Self {
@@ -78,4 +75,9 @@ impl From<serde_json::Error> for Error {
     fn from(e: serde_json::Error) -> Self {
         Self::server(format!("ответ сервера: {e}"))
     }
+}
+
+/// Начало длинного ответа сервера (200 символов) для текста ошибки.
+pub(crate) fn short(s: &str) -> String {
+    s.chars().take(200).collect()
 }
