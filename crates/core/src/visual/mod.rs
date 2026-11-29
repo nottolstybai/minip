@@ -9,6 +9,7 @@
 mod analysis;
 mod bars;
 mod beat;
+mod equalizer;
 mod mirror;
 mod particles;
 mod scene;
@@ -54,10 +55,18 @@ pub enum EffectKind {
     Scope,
     /// Полоски и искры, которые взлетают на ударах баса.
     Particles,
+    /// Столбики из точек с пиком, который медленно опадает: эффект карточки.
+    Equalizer,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 4] = [Self::Bars, Self::Mirror, Self::Scope, Self::Particles];
+    pub const ALL: [Self; 5] = [
+        Self::Bars,
+        Self::Mirror,
+        Self::Scope,
+        Self::Particles,
+        Self::Equalizer,
+    ];
 
     /// Название для людей.
     pub fn label(self) -> &'static str {
@@ -66,6 +75,7 @@ impl EffectKind {
             Self::Mirror => "Зеркало",
             Self::Scope => "Осциллограф",
             Self::Particles => "Искры",
+            Self::Equalizer => "Эквалайзер",
         }
     }
 
@@ -76,6 +86,7 @@ impl EffectKind {
             Self::Mirror => "mirror",
             Self::Scope => "scope",
             Self::Particles => "particles",
+            Self::Equalizer => "equalizer",
         }
     }
 
@@ -105,6 +116,7 @@ impl EffectKind {
             Self::Mirror => Box::new(mirror::Mirror),
             Self::Scope => Box::new(scope::Scope),
             Self::Particles => Box::new(particles::Particles::default()),
+            Self::Equalizer => Box::new(equalizer::Equalizer::default()),
         }
     }
 }

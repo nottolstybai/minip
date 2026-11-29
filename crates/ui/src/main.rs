@@ -2,8 +2,11 @@
 //!
 //! Ключи запуска — для замеров (`scripts/measure.ps1`), в обычной жизни не нужны:
 //! `--pinned` — закрепить (окно не спрячется, когда фокус уйдёт), `--hidden` — не
-//! показывать окно, `--wave` — сразу включить «Мою волну», `--full-fps` — 60 кадров
-//! и в неактивном окне (gpui по умолчанию даёт ему около 30).
+//! показывать окно, `--wave` — сразу включить «Мою волну», `--inactive` — показать
+//! окно, не отдавая ему фокус (неактивному окну gpui даёт около 30 кадров: так
+//! живёт закреплённая карточка, пока работаешь в другом окне), `--fps` — раз в секунду
+//! писать в stderr, сколько кадров монитора пришло и сколько нарисовано. В сборке
+//! с `--features profiler` ещё `--profile`: фазы кадра по замерам gpui (`profile.rs`).
 
 // Без консоли в release; в отладочной сборке она нужна для сообщений об ошибках.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -13,6 +16,8 @@ mod host;
 mod keys;
 mod look;
 mod platform;
+#[cfg(feature = "profiler")]
+mod profile;
 mod views;
 
 use std::borrow::Cow;
@@ -34,7 +39,8 @@ pub struct Start {
     pub pinned: bool,
     pub hidden: bool,
     pub wave: bool,
-    pub full_fps: bool,
+    pub inactive: bool,
+    pub fps: bool,
 }
 
 fn main() {
@@ -51,8 +57,11 @@ fn main() {
         pinned: has("--pinned"),
         hidden: has("--hidden"),
         wave: has("--wave"),
-        full_fps: has("--full-fps"),
+        inactive: has("--inactive"),
+        fps: has("--fps"),
     };
+    #[cfg(feature = "profiler")]
+    let has_profile = has("--profile");
 
     gpui_kit::application().run(move |cx| {
         gpui_kit::init(cx);
@@ -76,7 +85,7 @@ fn main() {
 
         let mut bounds = Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx);
         bounds.origin.y = px(48.);
-        let mut options = WindowOptions {
+        let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             // Без заголовка и рамки; PopUp на Windows — поверх всех окон и без кнопки
             // в панели задач.
@@ -89,15 +98,20 @@ fn main() {
             app_id: Some(minip_core::APP_NAME.into()),
             ..Default::default()
         };
-        if start.full_fps {
-            options.inactive_frame_interval = None;
-        }
-        let opened = gpui_kit::open_window(options, cx, |window, cx| {
+        // Окно открывает сам gpui, а не `gpui_kit::open_window`: тот оборачивает карточку
+        // в корень со слоями уведомлений и диалогов, которых у нас нет, а пересобирается
+        // корень на каждом кадре визуализатора. Без него сборка и раскладка кадра —
+        // 27 мкс вместо 65 (замер профилировщиком кадров). Полю ввода корень не нужен.
+        let opened = cx.open_window(options, |window, cx| {
             cx.new(|cx| Card::new(start, settings, host, window, cx))
         });
         if let Err(e) = opened {
             eprintln!("minip: окно: {e}");
             cx.quit();
+        }
+        #[cfg(feature = "profiler")]
+        if has_profile {
+            profile::start(cx);
         }
     });
 }

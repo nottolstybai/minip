@@ -3,3 +3,4 @@
 
 pub mod line;
 pub mod now;
+pub mod viz;

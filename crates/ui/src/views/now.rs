@@ -9,19 +9,24 @@ use minip_core::controller::{Changes, Controller, Notice, Playback, Source};
 
 use crate::host::{Changed, Host};
 use crate::look::{DIM, ERROR, TEXT};
+use crate::views::viz::{Second, Viz};
 
 pub struct Now {
     host: Entity<Host>,
     pinned: bool,
     /// Короткая подпись от карточки: почему команда не сработала.
     hint: Option<SharedString>,
-    _changed: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 impl Now {
-    pub fn new(host: Entity<Host>, pinned: bool, cx: &mut Context<Self>) -> Self {
-        // Всё, что здесь написано текстом. Позиции трека тут нет, поэтому пока трек
-        // играет, это представление не перерисовывается вовсе.
+    pub fn new(
+        host: Entity<Host>,
+        viz: &Entity<Viz>,
+        pinned: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Всё, что здесь написано текстом.
         let mine = Changes::AUTH
             | Changes::LOGIN
             | Changes::ACCOUNT
@@ -38,11 +43,14 @@ impl Now {
                 cx.notify();
             }
         });
+        // Время трека: своих часов нет, секунды отсчитывает визуализатор на своих
+        // кадрах. Пока он не рисует (пауза, тишина), время и не меняется.
+        let second = cx.subscribe(viz, |_, _, _: &Second, cx| cx.notify());
         Self {
             host,
             pinned,
             hint: None,
-            _changed: changed,
+            _subscriptions: [changed, second],
         }
     }
 
@@ -153,7 +161,12 @@ fn state_line(c: &Controller, pinned: bool) -> SharedString {
             Playback::Playing => "играет",
             Playback::Paused => "пауза",
         });
-        let _ = write!(s, " · {}", clock(t.duration_ms));
+        let _ = write!(
+            s,
+            " · {} / {}",
+            clock(c.position().as_millis() as u64),
+            clock(t.duration_ms)
+        );
         match c.queue().source() {
             Some(Source::Wave) => s.push_str(" · Моя волна"),
             Some(Source::Search { query }) => {

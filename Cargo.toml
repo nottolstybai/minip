@@ -16,6 +16,14 @@ lto = "fat"
 codegen-units = 1
 strip = true
 
+# Для замеров по ходу работы над интерфейсом на gpui: тот же release, но пересборка
+# после правки — полминуты вместо трёх. Итоговые числа снимаются на настоящем release.
+#   cargo build --profile fast -p minip-ui   → target/fast/minip-ui.exe
+[profile.fast]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+
 # softbuffer 0.4.8 с двумя исправлениями macOS-бэкенда: прошлый кадр сохраняется
 # (без этого iced перерисовывает всё окно на каждом кадре) и картинка помечена как
 # sRGB (без этого система перекодирует каждый кадр в цвета дисплея на процессоре).

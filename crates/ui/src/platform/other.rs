@@ -14,6 +14,8 @@ pub fn hide(_: &Window) {}
 
 pub fn show(_: &Window) {}
 
+pub fn show_inactive(_: &Window) {}
+
 pub fn position(_: &Window) -> Option<[i32; 2]> {
     None
 }

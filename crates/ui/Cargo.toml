@@ -9,6 +9,12 @@ publish = false
 # Пока этот интерфейс не догнал плеер на iced (crates/app), программа называется
 # minip-ui, а имя minip и сборка в CI остаются за старым.
 
+[features]
+# Профилировщик кадров, встроенный в gpui. С ним ключ `--profile` раз в две секунды
+# пишет в stderr, сколько длилась каждая фаза кадра:
+#   cargo run --profile fast -p minip-ui --features profiler -- --pinned --wave --profile
+profiler = ["gpui-kit/profiler"]
+
 [dependencies]
 minip-core.workspace = true
 gpui-kit = "=0.11.0"

@@ -9,8 +9,8 @@ use windows_sys::Win32::Graphics::Dwm::{
 };
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsIconic, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    SetWindowPos, ShowWindow,
+    GetWindowRect, IsIconic, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowPos, ShowWindow,
 };
 
 fn hwnd(window: &Window) -> Option<HWND> {
@@ -59,6 +59,14 @@ pub fn show(window: &Window) {
     if let Some(h) = hwnd(window) {
         // SAFETY: h — живое окно этого процесса.
         unsafe { ShowWindow(h, SW_SHOW) };
+    }
+}
+
+/// Показать, не отдавая окну фокус.
+pub fn show_inactive(window: &Window) {
+    if let Some(h) = hwnd(window) {
+        // SAFETY: h — живое окно этого процесса.
+        unsafe { ShowWindow(h, SW_SHOWNOACTIVATE) };
     }
 }
 

@@ -1,0 +1,350 @@
+//! Визуализатор и шкала трека под ним.
+//!
+//! Единственная часть карточки, которая рисует кадры сама. Кадры идут от развёртки
+//! монитора (`on_next_frame`), а не от таймера: у спрятанного окна они встают сами.
+//! Пока рисовать нечего — пауза, тишина — следующий кадр не заказывается вовсе.
+
+use std::time::{Duration, Instant};
+
+use gpui_kit::*;
+use minip_core::controller::{Changes, Command, Playback};
+use minip_core::visual::{Analysis, Effect, EffectKind, Paint, Scene, Shape};
+
+use crate::host::{Changed, Host};
+use crate::look::{self, SEEK_ZONE, VIZ_HEIGHT, VIZ_INSET, WIDTH};
+
+/// Полосок спектра; эквалайзер складывает их по две в столбик.
+const BARS: usize = 52;
+/// Размер холста: карточка не меняет размер, поэтому он известен заранее.
+const W: f32 = WIDTH - 2.0 * VIZ_INSET;
+const H: f32 = VIZ_HEIGHT - SEEK_ZONE;
+/// Сверху визуализатор растворяется в фоне: над ним шапка с названием трека.
+const FADE: f32 = 0.45 * VIZ_HEIGHT;
+/// Точку с непрозрачностью ниже этой глаз не видит.
+const FAINT: f32 = 0.02;
+/// Толщина шкалы трека.
+const BAR: f32 = 3.0;
+
+/// Трек дошёл до новой секунды: пора обновить время на карточке.
+pub struct Second;
+
+pub struct Viz {
+    host: Entity<Host>,
+    analysis: Analysis,
+    effect: Box<dyn Effect>,
+    /// Фигуры последнего кадра. Буфер живёт между кадрами.
+    scene: Scene,
+    frozen: bool,
+    seekable: bool,
+    /// Сколько трека сыграно, 0..1.
+    progress: f32,
+    duration: Duration,
+    second: u64,
+    /// Следующий кадр уже заказан.
+    scheduled: bool,
+    last_frame: Option<Instant>,
+    /// Меньше этого с прошлого кадра — пропускаем кадр монитора.
+    gap: Duration,
+    /// Счётчик для замеров (`--fps`): сколько кадров монитора пришло и сколько
+    /// из них нарисовано за секунду.
+    meter: Option<Meter>,
+    _changed: Subscription,
+}
+
+struct Meter {
+    since: Instant,
+    ticks: u32,
+    frames: u32,
+    /// Сколько заняла наша часть кадров: разбор звука и сборка фигур.
+    work: Duration,
+}
+
+impl Meter {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            ticks: 0,
+            frames: 0,
+            work: Duration::ZERO,
+        }
+    }
+
+    /// Кадр монитора; `work` — сколько заняла подготовка кадра, если его рисуем.
+    fn count(&mut self, work: Option<Duration>) {
+        self.ticks += 1;
+        if let Some(work) = work {
+            self.frames += 1;
+            self.work += work;
+        }
+        if self.since.elapsed() >= Duration::from_secs(1) {
+            eprintln!(
+                "fps: monitor={} drawn={} step_us={}",
+                self.ticks,
+                self.frames,
+                self.work.as_micros() / u128::from(self.frames.max(1))
+            );
+            *self = Self::new();
+        }
+    }
+}
+
+impl EventEmitter<Second> for Viz {}
+
+impl Viz {
+    pub fn new(
+        host: Entity<Host>,
+        meter: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let changed = cx.subscribe_in(&host, window, |this, _, event: &Changed, window, cx| {
+            this.changed(event.0, window, cx)
+        });
+        let mut this = Self {
+            host,
+            analysis: Analysis::new(BARS),
+            effect: EffectKind::Equalizer.build(),
+            scene: Scene::default(),
+            frozen: false,
+            seekable: false,
+            progress: 0.0,
+            duration: Duration::ZERO,
+            second: 0,
+            scheduled: false,
+            last_frame: None,
+            gap: frame_gap(None),
+            meter: meter.then(Meter::new),
+            _changed: changed,
+        };
+        this.sync(cx);
+        this.compose();
+        this
+    }
+
+    fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        let mine = Changes::PLAYBACK | Changes::QUEUE | Changes::DEVICE | Changes::AUTH;
+        if !changed.intersects(mine) {
+            return;
+        }
+        self.sync(cx);
+        // Пауза приглушает картинку, а кадров на паузе нет: пересобрать сейчас.
+        self.compose();
+        cx.notify();
+        // Монитор могли сменить, пока кадры стояли.
+        self.gap = frame_gap(window.display(cx).and_then(|d| d.refresh_interval()));
+        self.schedule(window, cx);
+    }
+
+    /// Прочитать у плеера то, что рисуется не из звука.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let ctl = self.host.read(cx).ctl();
+        let playback = ctl.playback();
+        self.frozen = playback == Playback::Paused;
+        self.seekable = matches!(playback, Playback::Playing | Playback::Paused);
+        self.duration = ctl
+            .current()
+            .map_or(Duration::ZERO, |t| Duration::from_millis(t.duration_ms));
+        let position = ctl.position();
+        self.progress = if self.duration.is_zero() {
+            0.0
+        } else {
+            (position.as_secs_f32() / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+        };
+        let second = position.as_secs();
+        if second != self.second {
+            self.second = second;
+            cx.emit(Second);
+        }
+    }
+
+    /// Нужны ли кадры: трек играет или картинка ещё опадает после него.
+    fn wants_frames(&self, cx: &App) -> bool {
+        match self.host.read(cx).ctl().playback() {
+            Playback::Playing => true,
+            // На паузе картинка застыла.
+            Playback::Paused => false,
+            Playback::Idle | Playback::Loading => {
+                !(self.analysis.silent() && self.effect.settled())
+            }
+        }
+    }
+
+    fn schedule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.scheduled {
+            self.scheduled = true;
+            cx.on_next_frame(window, Self::tick);
+        }
+    }
+
+    /// Кадр монитора. Рисуем не каждый: на 240 Гц — каждый четвёртый.
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scheduled = false;
+        if !self.wants_frames(cx) {
+            return;
+        }
+        let now = Instant::now();
+        let due = self
+            .last_frame
+            .is_none_or(|t| now.saturating_duration_since(t) >= self.gap);
+        if due {
+            self.last_frame = Some(now);
+            let dt = self
+                .analysis
+                .update(self.host.read(cx).ctl().samples(), now);
+            self.effect.update(&self.analysis, dt);
+            self.compose();
+            self.sync(cx);
+            cx.notify();
+        }
+        if let Some(meter) = &mut self.meter {
+            meter.count(due.then(|| now.elapsed()));
+        }
+        self.schedule(window, cx);
+    }
+
+    /// Собрать фигуры кадра из того, что сейчас слышно.
+    fn compose(&mut self) {
+        self.scene.clear();
+        self.effect
+            .draw(&self.analysis, W, H, self.frozen, &mut self.scene);
+    }
+
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
+        let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        for (paint, shapes) in self.scene.layers() {
+            // Линий у эквалайзера нет; появятся с осциллографом.
+            let Paint::Fill { alpha } = paint else {
+                continue;
+            };
+            // Слой сцены — один слой gpui. Иначе gpui для каждой фигуры отдельно ищет
+            // её место в порядке наложения, и на сотнях точек это съедает почти всё
+            // время кадра. Фигуры одного слоя друг друга не перекрывают.
+            window.paint_layer(|window| {
+                for shape in shapes {
+                    let Shape::Rect { x, y, w, h, radius } = *shape else {
+                        continue;
+                    };
+                    let fade = ((y + h / 2.0) / FADE).min(1.0);
+                    // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
+                    if alpha * fade < FAINT {
+                        continue;
+                    }
+                    let color = look::accent((x + w / 2.0) / W, alpha * fade);
+                    let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
+                    window.paint_quad(fill(dot, color).corner_radii(px(radius)));
+                }
+            });
+        }
+
+        // Шкала трека — нижний край визуализатора.
+        let y = y0 + VIZ_HEIGHT - BAR;
+        let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(BAR)));
+        window.paint_quad(fill(track, look::TRACK).corner_radii(px(BAR / 2.0)));
+        if self.progress > 0.0 {
+            let alpha = if self.frozen { 0.6 } else { 1.0 };
+            let done = Bounds::new(point(px(x0), px(y)), size(px(W * self.progress), px(BAR)));
+            // Тот же градиент, что у точек: заполненная часть кончается его цветом в этом месте.
+            let color = linear_gradient(
+                90.,
+                linear_color_stop(look::accent(0.0, alpha), 0.),
+                linear_color_stop(look::accent(self.progress, alpha), 1.),
+            );
+            window.paint_quad(fill(done, color).corner_radii(px(BAR / 2.0)));
+        }
+    }
+}
+
+impl Render for Viz {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity();
+        let seek = self.seekable.then(|| (self.host.clone(), self.duration));
+        canvas(
+            // Полоса у шкалы трека ловит мышь.
+            |bounds, window, _| {
+                let zone = Bounds::new(
+                    point(bounds.origin.x, bounds.bottom() - px(SEEK_ZONE)),
+                    size(bounds.size.width, px(SEEK_ZONE)),
+                );
+                window.insert_hitbox(zone, HitboxBehavior::Normal)
+            },
+            move |bounds, zone, window, cx| {
+                this.read(cx).paint(bounds, window);
+                let Some((host, duration)) = seek else { return };
+                window.set_cursor_style(CursorStyle::PointingHand, &zone);
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && zone.is_hovered(window)
+                    {
+                        let at = f32::from(event.position.x - zone.bounds.origin.x)
+                            / f32::from(zone.bounds.size.width);
+                        let to = duration.mul_f32(at.clamp(0.0, 1.0));
+                        host.update(cx, |host, cx| host.command(Command::SeekTo(to), cx));
+                    }
+                });
+            },
+        )
+        .size_full()
+    }
+}
+
+/// Сколько должно пройти с прошлого кадра, чтобы рисовать новый.
+///
+/// Кадры приходят от монитора, с его частотой. Рисуем каждый n-й, выбирая n так,
+/// чтобы вышло ближе всего к 60 в секунду: 60 Гц — каждый, 120 — второй, 240 —
+/// четвёртый. Порог — на полкадра монитора раньше, чтобы дрожание развёртки
+/// не превращало «каждый четвёртый» в «то третий, то пятый».
+fn frame_gap(vblank: Option<Duration>) -> Duration {
+    const TARGET: f32 = 1.0 / 60.0;
+    // Частота неизвестна: порог, который подходит и 60, и 120, и 240 Гц.
+    let Some(v) = vblank.map(|d| d.as_secs_f32()).filter(|v| *v > 0.0005) else {
+        return Duration::from_secs_f32(TARGET * 0.875);
+    };
+    let n = (TARGET / v).round().max(1.0);
+    Duration::from_secs_f32((n - 0.5) * v)
+}
+
+#[cfg(test)]
+mod tests {
+    // Не `use super::*`: вместе с gpui оттуда пришёл бы его макрос `test`
+    // и заслонил обычный.
+    use std::time::Duration;
+
+    use super::frame_gap;
+
+    /// Сколько кадров в секунду выйдет на мониторе с такой частотой.
+    fn fps(hz: f32) -> f32 {
+        let v = 1.0 / hz;
+        let gap = frame_gap(Some(Duration::from_secs_f32(v))).as_secs_f32();
+        // Рисуем на первом кадре монитора не раньше порога.
+        hz / (gap / v).ceil()
+    }
+
+    #[test]
+    fn frames_stay_near_sixty_on_any_monitor() {
+        for (hz, expected) in [
+            (60.0, 60.0),
+            (75.0, 75.0),
+            (120.0, 60.0),
+            (144.0, 72.0),
+            (165.0, 55.0),
+            (240.0, 60.0),
+        ] {
+            assert!((fps(hz) - expected).abs() < 0.5, "{hz} Гц: {}", fps(hz));
+        }
+    }
+
+    #[test]
+    fn vblank_jitter_does_not_change_which_frame_is_drawn() {
+        // 240 Гц: кадр монитора каждые 4,17 мс, рисуем четвёртый (16,7 мс). Третий
+        // (12,5 мс) не проходит и с запасом на дрожание, четвёртый проходит.
+        let gap = frame_gap(Some(Duration::from_secs_f32(1.0 / 240.0))).as_secs_f32();
+        assert!(gap > 0.0125 + 0.0015 && gap < 0.0167 - 0.0015, "{gap}");
+    }
+
+    #[test]
+    fn an_unknown_rate_still_draws_about_sixty() {
+        let gap = frame_gap(None).as_secs_f32();
+        assert!(gap > 0.0125 && gap < 0.0167);
+    }
+}

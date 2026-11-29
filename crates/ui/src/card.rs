@@ -18,9 +18,10 @@ use minip_core::single;
 use minip_core::tray::{Tray, TrayAction};
 
 use crate::host::{Changed, Host};
-use crate::look::{BG, FONT, LINE, TEXT};
+use crate::look::{BG, FONT, LINE, TEXT, VIZ_GAP, VIZ_HEIGHT, VIZ_INSET};
 use crate::views::line::Line;
 use crate::views::now::Now;
+use crate::views::viz::Viz;
 use crate::{Start, platform};
 
 /// Клик по иконке трея сначала забирает фокус у окна (оно прячется), потом приходит
@@ -38,6 +39,7 @@ enum Outside {
 pub struct Card {
     host: Entity<Host>,
     now: Entity<Now>,
+    viz: Entity<Viz>,
     line: Entity<Line>,
     input: Entity<InputState>,
     settings: Settings,
@@ -67,7 +69,8 @@ impl Card {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Поиск"));
         let this = cx.weak_entity();
         let line = cx.new(|_| Line::new(this, input.clone()));
-        let now = cx.new(|cx| Now::new(host.clone(), pinned, cx));
+        let viz = cx.new(|cx| Viz::new(host.clone(), start.fps, window, cx));
+        let now = cx.new(|cx| Now::new(host.clone(), &viz, pinned, cx));
 
         let subscriptions = vec![
             cx.subscribe_in(
@@ -144,7 +147,11 @@ impl Card {
         let visible = !start.hidden;
         if visible {
             // Окно создано невидимым, чтобы не мелькнуть не на своём месте.
-            cx.defer_in(window, Self::reveal);
+            if start.inactive {
+                cx.defer_in(window, |_, window, _| platform::show_inactive(window));
+            } else {
+                cx.defer_in(window, Self::reveal);
+            }
         }
         if start.wave {
             host.update(cx, |host, cx| host.command(Command::StartWave, cx));
@@ -152,6 +159,7 @@ impl Card {
         Self {
             host,
             now,
+            viz,
             line,
             input,
             settings,
@@ -356,12 +364,20 @@ fn register_hotkeys(settings: &Settings) -> Option<Hotkeys> {
 
 impl Render for Card {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        // У каждой части — точный размер: без него gpui не может её кэшировать.
+        let viz_bottom = LINE + VIZ_GAP;
         let top = StyleRefinement::default()
             .absolute()
             .top_0()
             .left_0()
             .right_0()
-            .bottom(px(LINE));
+            .bottom(px(viz_bottom + VIZ_HEIGHT));
+        let viz = StyleRefinement::default()
+            .absolute()
+            .left(px(VIZ_INSET))
+            .right(px(VIZ_INSET))
+            .bottom(px(viz_bottom))
+            .h(px(VIZ_HEIGHT));
         let bottom = StyleRefinement::default()
             .absolute()
             .left_0()
@@ -374,6 +390,7 @@ impl Render for Card {
             .bg(BG)
             .text_color(TEXT)
             .font_family(FONT)
+            .child(self.viz.clone().cached(viz))
             .child(self.now.clone().cached(top))
             .child(self.line.clone().cached(bottom))
     }
