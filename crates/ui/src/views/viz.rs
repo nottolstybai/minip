@@ -24,6 +24,8 @@ const FADE: f32 = 0.45 * VIZ_HEIGHT;
 const FAINT: f32 = 0.02;
 /// Толщина шкалы трека.
 const BAR: f32 = 3.0;
+/// Во сколько раз гаснет картинка под списком.
+const DIM: f32 = 0.18;
 
 /// Трек дошёл до новой секунды: пора обновить время на карточке.
 pub struct Second;
@@ -40,6 +42,8 @@ pub struct Viz {
     scene: Scene,
     frozen: bool,
     seekable: bool,
+    /// Поверх лежит список: картинка приглушена, шкала не перематывает.
+    dim: bool,
     /// Сколько трека сыграно, 0..1.
     progress: f32,
     duration: Duration,
@@ -114,6 +118,7 @@ impl Viz {
             scene: Scene::default(),
             frozen: false,
             seekable: false,
+            dim: false,
             progress: 0.0,
             duration: Duration::ZERO,
             second: 0,
@@ -126,6 +131,14 @@ impl Viz {
         this.sync(cx);
         this.compose();
         this
+    }
+
+    /// Приглушить картинку под списком или вернуть как была.
+    pub fn set_dim(&mut self, dim: bool, cx: &mut Context<Self>) {
+        if self.dim != dim {
+            self.dim = dim;
+            cx.notify();
+        }
     }
 
     fn changed(&mut self, changed: Changes, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,6 +232,7 @@ impl Viz {
 
     fn paint(&self, bounds: Bounds<Pixels>, look: &Look, window: &mut Window) {
         let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+        let dim = if self.dim { DIM } else { 1.0 };
         for (paint, shapes) in self.scene.layers() {
             // Линий у эквалайзера нет; появятся с осциллографом.
             let Paint::Fill { alpha } = paint else {
@@ -232,12 +246,12 @@ impl Viz {
                     let Shape::Rect { x, y, w, h, radius } = *shape else {
                         continue;
                     };
-                    let fade = ((y + h / 2.0) / FADE).min(1.0);
+                    let a = alpha * ((y + h / 2.0) / FADE).min(1.0) * dim;
                     // Верхние ряды негорящих точек растворены до невидимости: не рисуем.
-                    if alpha * fade < FAINT {
+                    if a < FAINT {
                         continue;
                     }
-                    let color = look.at((x + w / 2.0) / W, alpha * fade);
+                    let color = look.at((x + w / 2.0) / W, a);
                     let dot = Bounds::new(point(px(x0 + x), px(y0 + y)), size(px(w), px(h)));
                     window.paint_quad(fill(dot, color).corner_radii(px(radius)));
                 }
@@ -247,10 +261,14 @@ impl Viz {
         // Шкала трека — нижний край визуализатора.
         let y = y0 + VIZ_HEIGHT - BAR;
         let track = Bounds::new(point(px(x0), px(y)), size(px(W), px(BAR)));
-        window.paint_quad(fill(track, TRACK).corner_radii(px(BAR / 2.0)));
+        let rail = Rgba {
+            a: TRACK.a * dim,
+            ..TRACK
+        };
+        window.paint_quad(fill(track, rail).corner_radii(px(BAR / 2.0)));
         // Заполненная часть — тот же градиент, что у точек. gpui умеет переход только
         // между двумя цветами, поэтому градиент рисуется по отрезкам между его точками.
-        let alpha = if self.frozen { 0.6 } else { 1.0 };
+        let alpha = if self.frozen { 0.6 } else { 1.0 } * dim;
         for (from, to, left, right) in look.segments(self.progress, alpha) {
             let part = Bounds::new(
                 point(px(x0 + W * from), px(y)),
@@ -269,19 +287,23 @@ impl Viz {
 impl Render for Viz {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
-        let seek = self.seekable.then(|| (self.host.clone(), self.duration));
+        let seek = (self.seekable && !self.dim).then(|| (self.host.clone(), self.duration));
+        // Под списком шкала мышь не ловит.
+        let catches = !self.dim;
         canvas(
             // Полоса у шкалы трека ловит мышь.
-            |bounds, window, _| {
+            move |bounds, window, _| {
                 let zone = Bounds::new(
                     point(bounds.origin.x, bounds.bottom() - px(SEEK_ZONE)),
                     size(bounds.size.width, px(SEEK_ZONE)),
                 );
-                window.insert_hitbox(zone, HitboxBehavior::Normal)
+                catches.then(|| window.insert_hitbox(zone, HitboxBehavior::Normal))
             },
             move |bounds, zone, window, cx| {
                 this.read(cx).paint(bounds, cx.global::<Look>(), window);
-                let Some((host, duration)) = seek else { return };
+                let (Some(zone), Some((host, duration))) = (zone, seek) else {
+                    return;
+                };
                 window.set_cursor_style(CursorStyle::PointingHand, &zone);
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble

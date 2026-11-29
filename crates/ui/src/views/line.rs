@@ -46,6 +46,8 @@ impl Render for Line {
             .key_context(keys::CARD)
             .on_action(self.on::<PlayPause>(|card, _, cx| card.space(cx)))
             .on_action(self.on::<Back>(Card::back))
+            .on_action(self.on::<SelectNext>(|card, _, cx| card.select_next(cx)))
+            .on_action(self.on::<SelectPrev>(|card, _, cx| card.select_prev(cx)))
             .on_action(self.on::<TogglePin>(|card, _, cx| card.toggle_pin(cx)))
             .on_action(self.on::<ToggleShuffle>(|card, _, cx| card.toggle_shuffle(cx)))
             .on_action(self.send::<NextTrack>(Command::Next))
