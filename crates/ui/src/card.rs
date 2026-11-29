@@ -98,6 +98,8 @@ pub struct Card {
     hotkey_errors: [Option<String>; HotkeyAction::COUNT],
     /// Ключ `--liked`: включить «Мне нравится», когда придёт аккаунт.
     liked_on_account: bool,
+    /// Ключ `--play`: сыграть первый результат, как только придёт поиск.
+    play_first_result: bool,
     settings: Settings,
     visible: bool,
     pinned: bool,
@@ -168,6 +170,12 @@ impl Card {
                 card.reveal(activate, window, cx)
             });
         }
+        if let Some(query) = &start.play {
+            host.update(cx, |host, cx| {
+                host.command(Command::SetQuery(query.clone()), cx);
+                host.command(Command::SearchNow, cx);
+            });
+        }
         if start.wave {
             host.update(cx, |host, cx| host.command(Command::StartWave, cx));
         }
@@ -193,6 +201,7 @@ impl Card {
             bindings: Bindings::load(&settings.keys),
             hotkey_errors,
             liked_on_account: start.liked,
+            play_first_result: start.play.is_some(),
             settings,
             visible,
             pinned,
@@ -289,6 +298,13 @@ impl Card {
         {
             self.liked_on_account = false;
             self.command(Command::PlayLiked, cx);
+        }
+        if self.play_first_result && changed.contains(Changes::SEARCH) {
+            let search = self.host.read(cx).ctl().search();
+            if !search.searching && !search.results.is_empty() {
+                self.play_first_result = false;
+                self.command(Command::PlayResult(0), cx);
+            }
         }
         // Новый код входа — сразу в буфер обмена: останется вставить его на сайте.
         if changed.contains(Changes::CODE_ISSUED)

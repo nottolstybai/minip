@@ -9,6 +9,8 @@
 //! - `--wave` — сразу включить «Мою волну». Волна шлёт Яндексу отзывы и меняет
 //!   рекомендации, поэтому для замеров лучше `--liked`;
 //! - `--liked` — включить «Мне нравится», как только придёт аккаунт;
+//! - `--play <запрос>` — найти и играть первый результат (для снимков и замеров
+//!   на конкретном треке);
 //! - `--effect equalizer|silhouette|scope` — эффект визуализатора, настройки не меняются;
 //! - `--lyrics` — сразу текст песни;
 //! - `--fps` — раз в секунду писать в stderr, сколько кадров монитора пришло и сколько
@@ -64,13 +66,15 @@ static HEAP: dhat::Alloc = dhat::Alloc;
 static HEAP_PROFILE: std::sync::Mutex<Option<dhat::Profiler>> = std::sync::Mutex::new(None);
 
 /// Как запустить карточку: ключи командной строки.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Start {
     pub pinned: bool,
     pub hidden: bool,
     pub wave: bool,
     /// Включить «Мне нравится», как только придёт аккаунт.
     pub liked: bool,
+    /// Найти и играть первый результат.
+    pub play: Option<String>,
     /// Эффект визуализатора вместо того, что в настройках (настройки не меняются).
     pub effect: Option<EffectKind>,
     /// Сразу показать текст песни.
@@ -86,6 +90,7 @@ impl Start {
             hidden: has(args, "--hidden"),
             wave: has(args, "--wave"),
             liked: has(args, "--liked"),
+            play: value(args, "--play").map(String::from),
             lyrics: has(args, "--lyrics"),
             effect: value(args, "--effect").and_then(EffectKind::from_id),
             inactive: has(args, "--inactive"),

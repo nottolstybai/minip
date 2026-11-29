@@ -4277,7 +4277,7 @@ dependencies = [
 
 [[package]]
 name = "minip"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "dhat",
  "embed-resource",
@@ -4291,7 +4291,7 @@ dependencies = [
 
 [[package]]
 name = "minip-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "block2 0.6.2",
