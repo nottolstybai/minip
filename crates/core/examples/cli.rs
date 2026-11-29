@@ -313,6 +313,7 @@ mod ctl {
                 shuffle: settings.shuffle(),
                 visible: true,
                 seed: controller::seed(),
+                now: minip_core::auth::unix_now(),
             },
             Box::new(ConfigStore::new(settings)),
             Player::new,

@@ -32,7 +32,9 @@ use crate::model::{Account, Playlist, Track};
 use crate::{Error, ErrorKind, Result};
 
 pub use device::{Audio, ConfigStore, Store};
-pub use input::{Changes, Command, Done, Effects, Input, Job, Rating, Signal, Ticket, Timer};
+pub use input::{
+    Changes, Command, Done, Effects, Input, Job, Rating, RefreshToken, Signal, Ticket, Timer,
+};
 pub use queue::{Queue, Rng, Source, seed};
 
 /// «Назад» в первые секунды трека — на прошлый трек, дальше — в начало текущего.
@@ -46,6 +48,8 @@ const DEVICE_RETRIES: u8 = 5;
 const DEVICE_RETRY: Duration = Duration::from_secs(2);
 /// Громкость и перемешивание сохраняются после паузы в изменениях, а не на каждый шаг.
 const SAVE_AFTER: Duration = Duration::from_secs(1);
+/// Вход продлевается при запуске, если до конца срока меньше этого (секунды).
+const RENEW_BEFORE: u64 = 7 * 24 * 60 * 60;
 
 /// Приёмник сообщений из потоков звука: хост возвращает их контроллеру.
 pub type Sink = Arc<dyn Fn(Signal) + Send + Sync>;
@@ -110,6 +114,8 @@ pub struct Boot {
     pub visible: bool,
     /// Зерно для перемешивания: [`seed`] или постоянное в тестах.
     pub seed: u64,
+    /// Сейчас, секунды Unix ([`crate::auth::unix_now`]): не пора ли продлить вход.
+    pub now: u64,
 }
 
 /// Что показать в медиапанели системы.
@@ -160,6 +166,10 @@ pub struct Controller<A: Audio = Player> {
     api: Option<Api>,
     /// Номер входа: ответы для прошлого входа отбрасываются.
     api_seq: u64,
+    /// Чем продлить вход, когда токен перестанет действовать.
+    refresh: Option<String>,
+    /// Вход продлевается: отказы сервера ждут нового токена, а не выводят из аккаунта.
+    renewing: bool,
     login: Login,
     login_seq: u64,
     account: Option<Account>,
@@ -221,6 +231,8 @@ impl<A: Audio> Controller<A> {
             visible: boot.visible,
             api: None,
             api_seq: 0,
+            refresh: None,
+            renewing: false,
             login: Login::default(),
             login_seq: 0,
             account: None,
@@ -253,7 +265,13 @@ impl<A: Audio> Controller<A> {
         c.mark(Changes::ALL);
         match boot.token {
             Some(t) => {
+                c.refresh = t.refresh;
                 c.api = Some(Api::new(t.access));
+                // Срок кончается (или кончился): продлеваем сразу. Старый токен пока
+                // работает, а отказ на нём подождёт нового.
+                if t.expires_at.is_some_and(|at| at <= boot.now + RENEW_BEFORE) {
+                    c.renew();
+                }
                 c.fetch_account();
             }
             None if c.visible => c.request_code(),
@@ -322,6 +340,7 @@ impl<A: Audio> Controller<A> {
             Done::Code(seq, r) => self.code_ready(seq, r),
             Done::Polled(seq, p) => self.polled(seq, p),
             Done::Account(seq, r) => self.account_ready(seq, r),
+            Done::Renewed(seq, r) => self.renewed(seq, r),
             Done::Searched(seq, r) => self.searched(seq, r),
             Done::WaveStarted(seq, r) => self.wave_started(seq, r),
             Done::WaveMore(seq, r) => self.wave_more(seq, r),
@@ -511,12 +530,17 @@ impl<A: Audio> Controller<A> {
         }
     }
 
-    /// Показать ошибку. Если вход больше не действует — вернуться к нему.
+    /// Показать ошибку. Если вход больше не действует — продлить его, а если нечем —
+    /// вернуться ко входу.
     fn fail(&mut self, e: Error) {
         let kind = e.kind;
         self.log(e);
         if kind == ErrorKind::Auth {
-            self.logout(true);
+            if self.refresh.is_some() {
+                self.renew();
+            } else {
+                self.logout(true);
+            }
         } else {
             self.set_notice(Some(Notice::Failed(kind)));
         }
@@ -529,6 +553,8 @@ impl<A: Audio> Controller<A> {
         self.store.clear_token();
         self.api = None;
         self.api_seq += 1;
+        self.refresh = None;
+        self.renewing = false;
         self.account = None;
         self.ticket.0 += 1;
         self.wave_seq += 1;

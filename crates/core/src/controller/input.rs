@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::api::{Api, WaveBatch};
 use crate::audio::{Loaded, Player};
 use crate::auth::{self, DeviceCode, Poll};
+use crate::config::SavedToken;
 use crate::cover::{self, Cover};
 use crate::media::MediaEvent;
 use crate::model::{Account, Playlist, Track, WaveEvent};
@@ -90,6 +91,8 @@ pub enum Done<T = Loaded> {
     Code(u64, Result<DeviceCode>),
     Polled(u64, Poll),
     Account(u64, Result<Account>),
+    /// Вход продлён: новый токен (или почему не вышло).
+    Renewed(u64, Result<SavedToken>),
     Searched(u64, Result<Vec<Track>>),
     WaveStarted(u64, Result<WaveBatch>),
     WaveMore(u64, Result<WaveBatch>),
@@ -147,6 +150,16 @@ pub enum Timer {
     SaveSettings(u64),
 }
 
+/// refresh-токен. Debug — без самого токена: работы попадают в логи.
+#[derive(Clone)]
+pub struct RefreshToken(pub(super) String);
+
+impl std::fmt::Debug for RefreshToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RefreshToken(..)")
+    }
+}
+
 /// Блокирующая работа, которую хост выполняет в фоне ([`Job::run`]) и возвращает
 /// контроллеру результатом.
 #[derive(Debug)]
@@ -161,6 +174,11 @@ pub enum Job {
     Account {
         seq: u64,
         api: Api,
+    },
+    /// Продлить вход.
+    Renew {
+        seq: u64,
+        refresh: RefreshToken,
     },
     Search {
         seq: u64,
@@ -256,6 +274,7 @@ impl Job {
             Job::RequestCode { seq } => Done::Code(seq, auth::request_code()),
             Job::Poll { seq, code } => Done::Polled(seq, auth::poll(&code)),
             Job::Account { seq, api } => Done::Account(seq, api.account()),
+            Job::Renew { seq, refresh } => Done::Renewed(seq, auth::refresh(&refresh.0)),
             Job::Search { seq, api, query } => Done::Searched(seq, api.search(&query)),
             Job::WaveStart { seq, api } => Done::WaveStarted(seq, api.wave_start()),
             Job::WaveMore {

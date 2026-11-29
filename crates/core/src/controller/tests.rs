@@ -111,11 +111,24 @@ impl Store for MemStore {
     }
 }
 
+/// «Сейчас» для тестов, секунды Unix.
+const NOW: u64 = 1_800_000_000;
+const DAY: u64 = 24 * 60 * 60;
+
 fn token() -> SavedToken {
     SavedToken {
         access: "токен".into(),
         refresh: None,
         expires_at: None,
+    }
+}
+
+/// Вход, который можно продлить; `expires_at` — когда кончится.
+fn renewable(expires_at: Option<u64>) -> SavedToken {
+    SavedToken {
+        access: "старый".into(),
+        refresh: Some("продлить".into()),
+        expires_at,
     }
 }
 
@@ -202,6 +215,7 @@ impl Rig {
                 shuffle: false,
                 visible,
                 seed: 7,
+                now: NOW,
             },
             Box::new(MemStore(saved.clone())),
             open,
@@ -503,6 +517,111 @@ fn an_expired_login_logs_out_and_asks_for_a_new_code() {
     assert!(rig.c.media().is_none(), "медиапанель очищается");
     assert!(rig.changed(Changes::MEDIA_TRACK));
     assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
+}
+
+fn account_seq(rig: &Rig) -> u64 {
+    rig.job(|j| match j {
+        Job::Account { seq, .. } => Some(*seq),
+        _ => None,
+    })
+}
+
+fn renew_job(rig: &Rig) -> (u64, String) {
+    rig.job(|j| match j {
+        Job::Renew { seq, refresh } => Some((*seq, refresh.0.clone())),
+        _ => None,
+    })
+}
+
+fn has_renew(rig: &Rig) -> bool {
+    rig.has_job(|j| matches!(j, Job::Renew { .. }))
+}
+
+#[test]
+fn a_rejected_token_is_renewed_instead_of_logging_out() {
+    let mut rig = Rig::with(Some(renewable(None)), true, []);
+    assert!(
+        !has_renew(&rig),
+        "срок неизвестен — при запуске не продлеваем"
+    );
+    let seq = account_seq(&rig);
+    rig.wave(&["1", "2"]);
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    assert!(rig.c.signed_in());
+    assert_eq!(rig.saved.borrow().cleared, 0);
+    assert!(rig.c.current().is_some(), "музыка играет дальше");
+    let (renew, refresh) = renew_job(&rig);
+    assert_eq!(refresh, "продлить");
+
+    // Ещё отказ, пока продлеваем: второй запрос не нужен.
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    assert!(!has_renew(&rig));
+
+    // Сервер не прислал новый refresh-токен: остаётся старый.
+    rig.done(Done::Renewed(
+        renew,
+        Ok(SavedToken {
+            access: "новый".into(),
+            refresh: None,
+            expires_at: Some(NOW + 365 * DAY),
+        }),
+    ));
+    assert!(rig.c.signed_in());
+    assert_eq!(rig.saved.borrow().token.as_deref(), Some("новый"));
+    assert_eq!(
+        account_seq(&rig),
+        seq,
+        "аккаунт не дошёл — спрашиваем снова"
+    );
+
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    assert_eq!(renew_job(&rig).1, "продлить");
+}
+
+#[test]
+fn a_refused_renewal_logs_out() {
+    let mut rig = Rig::with(Some(renewable(None)), true, []);
+    rig.done(Done::Account(account_seq(&rig), Err(Error::auth("401"))));
+    let (renew, _) = renew_job(&rig);
+    rig.done(Done::Renewed(renew, Err(Error::auth("invalid_grant"))));
+    assert!(!rig.c.signed_in());
+    assert!(rig.c.login().expired);
+    assert_eq!(rig.saved.borrow().cleared, 1);
+    assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
+}
+
+#[test]
+fn a_renewal_without_network_keeps_the_login_and_tries_again_later() {
+    let mut rig = Rig::with(Some(renewable(None)), true, []);
+    let seq = account_seq(&rig);
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    let (renew, _) = renew_job(&rig);
+    rig.done(Done::Renewed(renew, Err(Error::server("503"))));
+    assert!(rig.c.signed_in());
+    assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Server)));
+    rig.done(Done::Account(seq, Err(Error::auth("401"))));
+    assert!(has_renew(&rig));
+}
+
+#[test]
+fn a_login_near_its_end_is_renewed_at_start() {
+    let rig = Rig::with(Some(renewable(Some(NOW + DAY))), true, []);
+    assert!(has_renew(&rig));
+    assert!(rig.c.signed_in(), "старый токен пока работает");
+    let rig = Rig::with(Some(renewable(Some(NOW - DAY))), true, []);
+    assert!(has_renew(&rig), "кончился — тоже продлеваем");
+    let rig = Rig::with(Some(renewable(Some(NOW + 300 * DAY))), true, []);
+    assert!(!has_renew(&rig), "до конца далеко");
+}
+
+#[test]
+fn a_renewal_after_logout_is_dropped() {
+    let mut rig = Rig::with(Some(renewable(Some(NOW))), true, []);
+    let (renew, _) = renew_job(&rig);
+    rig.cmd(Command::Logout);
+    rig.done(Done::Renewed(renew, Ok(renewable(Some(NOW + 365 * DAY)))));
+    assert!(!rig.c.signed_in());
+    assert_eq!(rig.saved.borrow().token, None);
 }
 
 #[test]

@@ -80,11 +80,16 @@ pub fn request_code() -> Result<DeviceCode> {
     }
 }
 
-fn token_from(v: &Value) -> Option<SavedToken> {
-    let now = SystemTime::now()
+/// Сейчас, секунды Unix: в них сохраняется срок токена.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
-        .as_secs();
+        .as_secs()
+}
+
+fn token_from(v: &Value) -> Option<SavedToken> {
+    let now = unix_now();
     Some(SavedToken {
         access: str_field(v, "access_token")?,
         refresh: str_field(v, "refresh_token"),

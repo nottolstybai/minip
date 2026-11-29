@@ -15,6 +15,7 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::{self, UnboundedSender};
 use gpui_kit::{AppContext as _, Context, EventEmitter, Subscription, Task};
 use minip_core::audio::Player;
+use minip_core::auth;
 use minip_core::config::{self, Settings};
 use minip_core::controller::{
     self, Boot, Changes, Command, ConfigStore, Controller, Effects, Input, Sink, Timer,
@@ -54,6 +55,7 @@ impl Host {
                 shuffle: settings.shuffle(),
                 visible,
                 seed: controller::seed(),
+                now: auth::unix_now(),
             },
             Box::new(ConfigStore::new(settings.clone())),
             Player::new,
