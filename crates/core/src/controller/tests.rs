@@ -115,6 +115,10 @@ impl Store for MemStore {
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 24 * 60 * 60;
 
+fn secs(s: u64) -> Duration {
+    Duration::from_secs(s)
+}
+
 fn token() -> SavedToken {
     SavedToken {
         access: "токен".into(),
@@ -129,6 +133,25 @@ fn renewable(expires_at: Option<u64>) -> SavedToken {
         access: "старый".into(),
         refresh: Some("продлить".into()),
         expires_at,
+    }
+}
+
+fn code() -> DeviceCode {
+    DeviceCode {
+        device_code: "внутренний".into(),
+        user_code: "K7Q-4ZP".into(),
+        verification_url: "https://ya.ru/device".into(),
+        interval: Duration::from_secs(5),
+        expires_in: Duration::from_secs(300),
+    }
+}
+
+fn me() -> Account {
+    Account {
+        uid: "u1".into(),
+        login: "me".into(),
+        name: "Я".into(),
+        has_plus: true,
     }
 }
 
@@ -157,18 +180,30 @@ fn batch(session: &str, ids: &[&str]) -> WaveBatch {
     }
 }
 
-fn code() -> DeviceCode {
-    DeviceCode {
-        device_code: "внутренний".into(),
-        user_code: "K7Q-4ZP".into(),
-        verification_url: "https://ya.ru/device".into(),
-        interval: Duration::from_secs(5),
-        expires_in: Duration::from_secs(300),
+fn playlist(kind: u64, title: &str) -> Playlist {
+    Playlist {
+        kind,
+        title: title.into(),
+        track_count: 3,
+        cover_uri: None,
     }
 }
 
-fn secs(s: u64) -> Duration {
-    Duration::from_secs(s)
+/// Обложка в один пиксель.
+fn cover() -> Arc<Cover> {
+    Arc::new(Cover {
+        width: 1,
+        height: 1,
+        rgba: vec![0; 4],
+        palette: crate::cover::Palette {
+            accents: vec![[1, 2, 3]],
+            background: [0, 0, 0],
+        },
+    })
+}
+
+fn words(text: &str) -> Lyrics {
+    Lyrics::from_text(text).unwrap()
 }
 
 /// Контроллер с подставками и последней выдачей.
@@ -184,6 +219,24 @@ impl Rig {
     /// Вошли, окно видно, устройство открывается.
     fn new() -> Self {
         Self::with(Some(token()), true, [])
+    }
+
+    /// Не вошли, окно видно.
+    fn signed_out() -> Self {
+        Self::with(None, true, [])
+    }
+
+    /// Вошли, аккаунт пришёл, лайки и дизлайки — эти.
+    fn signed(liked: &[&str], disliked: &[&str]) -> Self {
+        let mut rig = Self::new();
+        rig.account();
+        let seq = rig.job(|j| match j {
+            Job::Ratings { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        let full = |ids: &[&str]| ids.iter().map(|id| format!("{id}:a{id}")).collect();
+        rig.done(Done::Ratings(seq, Ok((full(liked), full(disliked)))));
+        rig
     }
 
     fn with(
@@ -232,6 +285,8 @@ impl Rig {
         rig
     }
 
+    // Входы: каждый сразу забирает выдачу.
+
     fn flush(&mut self) {
         self.c.flush(&mut self.fx);
     }
@@ -256,6 +311,8 @@ impl Rig {
         self.flush();
     }
 
+    // Что в последней выдаче.
+
     /// Работа из последней выдачи, на которую указывает `f`.
     fn job<R>(&self, f: impl Fn(&Job) -> Option<R>) -> R {
         self.fx
@@ -269,7 +326,8 @@ impl Rig {
         self.fx.jobs.iter().any(f)
     }
 
-    fn has_timer(&self, t: Timer) -> Option<Duration> {
+    /// Через сколько просили вернуть таймер `t`; None — не просили.
+    fn delay(&self, t: Timer) -> Option<Duration> {
         self.fx
             .timers
             .iter()
@@ -281,85 +339,29 @@ impl Rig {
         self.fx.changed.contains(c)
     }
 
-    /// Звуковые вызовы с прошлого раза.
-    fn calls(&self) -> Vec<Call> {
-        self.deck.calls.take()
-    }
-
-    /// Загрузку трека из последней выдачи довести до игры.
-    fn load(&mut self) -> String {
-        let (ticket, id) = self.job(|j| match j {
-            Job::Load {
-                ticket, track_id, ..
-            } => Some((*ticket, track_id.clone())),
-            _ => None,
-        });
-        self.done(Done::Loaded(ticket, Ok(id.clone())));
-        id
-    }
-
-    fn ticket(&self) -> Ticket {
-        self.c.ticket
-    }
-
-    /// Запустить волну с этими треками и сыграть первый.
-    fn wave(&mut self, ids: &[&str]) {
-        self.cmd(Command::StartWave);
-        let seq = self.job(|j| match j {
-            Job::WaveStart { seq, .. } => Some(*seq),
-            _ => None,
-        });
-        self.done(Done::WaveStarted(seq, Ok(batch("s1", ids))));
-        self.load();
-    }
-
-    /// Найти треки и получить ответ.
-    fn find(&mut self, query: &str, ids: &[&str]) {
-        self.cmd(Command::SetQuery(query.into()));
-        self.cmd(Command::SearchNow);
-        let seq = self.job(|j| match j {
-            Job::Search { seq, .. } => Some(*seq),
-            _ => None,
-        });
-        self.done(Done::Searched(seq, Ok(tracks(ids))));
-    }
-
-    fn playing(&self) -> Option<String> {
-        self.c.current().map(|t| t.id.clone())
-    }
-
-    /// Ответить на запрос аккаунта: теперь известен uid.
-    fn account(&mut self) {
-        let seq = self.job(|j| match j {
+    fn account_seq(&self) -> u64 {
+        self.job(|j| match j {
             Job::Account { seq, .. } => Some(*seq),
             _ => None,
-        });
-        self.done(Done::Account(seq, Ok(me())));
+        })
     }
 
-    /// Вошли, аккаунт пришёл, лайки и дизлайки — эти.
-    fn signed(liked: &[&str], disliked: &[&str]) -> Self {
-        let mut rig = Self::new();
-        rig.account();
-        let seq = rig.job(|j| match j {
-            Job::Ratings { seq, .. } => Some(*seq),
+    fn renew_job(&self) -> (u64, String) {
+        self.job(|j| match j {
+            Job::Renew { seq, refresh } => Some((*seq, refresh.0.clone())),
             _ => None,
-        });
-        let full = |ids: &[&str]| ids.iter().map(|id| format!("{id}:a{id}")).collect();
-        rig.done(Done::Ratings(seq, Ok((full(liked), full(disliked)))));
-        rig
+        })
     }
 
-    /// Отзывы волне из последней выдачи: (пакет, событие).
-    fn feedback(&self) -> Vec<(String, WaveEvent)> {
-        self.fx
-            .jobs
-            .iter()
-            .filter_map(|j| match j {
-                Job::WaveFeedback { batch, event, .. } => Some((batch.clone(), event.clone())),
-                _ => None,
-            })
-            .collect()
+    fn has_renew(&self) -> bool {
+        self.has_job(|j| matches!(j, Job::Renew { .. }))
+    }
+
+    fn wave_start_seq(&self) -> u64 {
+        self.job(|j| match j {
+            Job::WaveStart { seq, .. } => Some(*seq),
+            _ => None,
+        })
     }
 
     fn rate_job(&self) -> (u64, u64, Rating, Rating) {
@@ -375,8 +377,11 @@ impl Rig {
         })
     }
 
-    fn order(&self) -> Vec<String> {
-        self.c.queue().in_order().map(|t| t.id.clone()).collect()
+    fn playlists_seq(&self) -> u64 {
+        self.job(|j| match j {
+            Job::Playlists { seq, .. } => Some(*seq),
+            _ => None,
+        })
     }
 
     fn collection_seq(&self) -> u64 {
@@ -385,23 +390,90 @@ impl Rig {
             _ => None,
         })
     }
-}
 
-fn me() -> Account {
-    Account {
-        uid: "u1".into(),
-        login: "me".into(),
-        name: "Я".into(),
-        has_plus: true,
+    /// Запрос текста: номер и трек.
+    fn lyrics_job(&self) -> Option<(u64, String)> {
+        self.fx.jobs.iter().find_map(|j| match j {
+            Job::Lyrics { seq, track_id, .. } => Some((*seq, track_id.clone())),
+            _ => None,
+        })
     }
-}
 
-fn playlist(kind: u64, title: &str) -> Playlist {
-    Playlist {
-        kind,
-        title: title.into(),
-        track_count: 3,
-        cover_uri: None,
+    /// Отзывы волне: (пакет, событие).
+    fn feedback(&self) -> Vec<(String, WaveEvent)> {
+        self.fx
+            .jobs
+            .iter()
+            .filter_map(|j| match j {
+                Job::WaveFeedback { batch, event, .. } => Some((batch.clone(), event.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Состояние.
+
+    /// Звуковые вызовы с прошлого раза.
+    fn calls(&self) -> Vec<Call> {
+        self.deck.calls.take()
+    }
+
+    fn ticket(&self) -> Ticket {
+        self.c.ticket
+    }
+
+    fn playing(&self) -> Option<String> {
+        self.c.current().map(|t| t.id.clone())
+    }
+
+    /// Очередь в порядке игры.
+    fn order(&self) -> Vec<String> {
+        self.c.queue().in_order().map(|t| t.id.clone()).collect()
+    }
+
+    // Сценарии в несколько шагов.
+
+    /// Загрузку трека из последней выдачи довести до игры.
+    fn load(&mut self) -> String {
+        let (ticket, id) = self.job(|j| match j {
+            Job::Load {
+                ticket, track_id, ..
+            } => Some((*ticket, track_id.clone())),
+            _ => None,
+        });
+        self.done(Done::Loaded(ticket, Ok(id.clone())));
+        id
+    }
+
+    /// Запустить волну с этими треками и сыграть первый.
+    fn wave(&mut self, ids: &[&str]) {
+        self.cmd(Command::StartWave);
+        let seq = self.wave_start_seq();
+        self.done(Done::WaveStarted(seq, Ok(batch("s1", ids))));
+        self.load();
+    }
+
+    /// Найти треки и получить ответ.
+    fn find(&mut self, query: &str, ids: &[&str]) {
+        self.cmd(Command::SetQuery(query.into()));
+        self.cmd(Command::SearchNow);
+        let seq = self.job(|j| match j {
+            Job::Search { seq, .. } => Some(*seq),
+            _ => None,
+        });
+        self.done(Done::Searched(seq, Ok(tracks(ids))));
+    }
+
+    /// Ответить на запрос аккаунта: теперь известен uid.
+    fn account(&mut self) {
+        let seq = self.account_seq();
+        self.done(Done::Account(seq, Ok(me())));
+    }
+
+    /// Пришёл первый код после запуска или выхода, и его ввели.
+    fn enter_code(&mut self) {
+        self.done(Done::Code(1, Ok(code())));
+        self.done(Done::Polled(1, Poll::Done(token())));
     }
 }
 
@@ -419,17 +491,17 @@ fn boot_with_a_token_fetches_the_account_and_opens_the_device() {
 
 #[test]
 fn boot_without_a_token_requests_a_code() {
-    let rig = Rig::with(None, true, []);
+    let rig = Rig::signed_out();
     assert!(!rig.c.signed_in());
     assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
 }
 
 #[test]
 fn a_code_schedules_polling_and_expiry() {
-    let mut rig = Rig::with(None, true, []);
+    let mut rig = Rig::signed_out();
     rig.done(Done::Code(1, Ok(code())));
-    assert_eq!(rig.has_timer(Timer::Poll(1)), Some(secs(5)));
-    assert_eq!(rig.has_timer(Timer::CodeExpired(1)), Some(secs(300)));
+    assert_eq!(rig.delay(Timer::Poll(1)), Some(secs(5)));
+    assert_eq!(rig.delay(Timer::CodeExpired(1)), Some(secs(300)));
     assert!(
         rig.changed(Changes::CODE_ISSUED),
         "видно — можно в буфер обмена"
@@ -437,10 +509,10 @@ fn a_code_schedules_polling_and_expiry() {
     rig.fire(Timer::Poll(1));
     assert!(rig.has_job(|j| matches!(j, Job::Poll { seq: 1, .. })));
     rig.done(Done::Polled(1, Poll::Pending));
-    assert_eq!(rig.has_timer(Timer::Poll(1)), Some(secs(5)));
+    assert_eq!(rig.delay(Timer::Poll(1)), Some(secs(5)));
     rig.done(Done::Polled(1, Poll::SlowDown));
     assert_eq!(
-        rig.has_timer(Timer::Poll(1)),
+        rig.delay(Timer::Poll(1)),
         Some(secs(10)),
         "сервер просит реже"
     );
@@ -448,7 +520,7 @@ fn a_code_schedules_polling_and_expiry() {
 
 #[test]
 fn an_expired_code_is_replaced_and_old_answers_are_dropped() {
-    let mut rig = Rig::with(None, true, []);
+    let mut rig = Rig::signed_out();
     rig.done(Done::Code(1, Ok(code())));
     rig.fire(Timer::CodeExpired(1));
     assert!(rig.has_job(|j| matches!(j, Job::RequestCode { seq: 2 })));
@@ -460,7 +532,7 @@ fn an_expired_code_is_replaced_and_old_answers_are_dropped() {
 
 #[test]
 fn a_hidden_window_stops_polling_and_asks_for_a_code_when_shown() {
-    let mut rig = Rig::with(None, true, []);
+    let mut rig = Rig::signed_out();
     rig.done(Done::Code(1, Ok(code())));
     rig.cmd(Command::SetVisible(false));
     rig.fire(Timer::Poll(1));
@@ -479,34 +551,18 @@ fn a_hidden_window_stops_polling_and_asks_for_a_code_when_shown() {
 
 #[test]
 fn entering_the_code_saves_the_token_and_fetches_the_account() {
-    let mut rig = Rig::with(None, true, []);
-    rig.done(Done::Code(1, Ok(code())));
-    rig.done(Done::Polled(1, Poll::Done(token())));
+    let mut rig = Rig::signed_out();
+    rig.enter_code();
     assert!(rig.c.signed_in());
     assert_eq!(rig.saved.borrow().token.as_deref(), Some("токен"));
-    let seq = rig.job(|j| match j {
-        Job::Account { seq, .. } => Some(*seq),
-        _ => None,
-    });
-    rig.done(Done::Account(
-        seq,
-        Ok(Account {
-            uid: "1".into(),
-            login: "me".into(),
-            name: "Я".into(),
-            has_plus: true,
-        }),
-    ));
+    rig.account();
     assert_eq!(rig.c.account().unwrap().name, "Я");
 }
 
 #[test]
 fn an_expired_login_logs_out_and_asks_for_a_new_code() {
     let mut rig = Rig::new();
-    let seq = rig.job(|j| match j {
-        Job::Account { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let seq = rig.account_seq();
     rig.wave(&["1", "2"]);
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
     assert!(!rig.c.signed_in());
@@ -519,43 +575,25 @@ fn an_expired_login_logs_out_and_asks_for_a_new_code() {
     assert!(rig.has_job(|j| matches!(j, Job::RequestCode { .. })));
 }
 
-fn account_seq(rig: &Rig) -> u64 {
-    rig.job(|j| match j {
-        Job::Account { seq, .. } => Some(*seq),
-        _ => None,
-    })
-}
-
-fn renew_job(rig: &Rig) -> (u64, String) {
-    rig.job(|j| match j {
-        Job::Renew { seq, refresh } => Some((*seq, refresh.0.clone())),
-        _ => None,
-    })
-}
-
-fn has_renew(rig: &Rig) -> bool {
-    rig.has_job(|j| matches!(j, Job::Renew { .. }))
-}
-
 #[test]
 fn a_rejected_token_is_renewed_instead_of_logging_out() {
     let mut rig = Rig::with(Some(renewable(None)), true, []);
     assert!(
-        !has_renew(&rig),
+        !rig.has_renew(),
         "срок неизвестен — при запуске не продлеваем"
     );
-    let seq = account_seq(&rig);
+    let seq = rig.account_seq();
     rig.wave(&["1", "2"]);
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
     assert!(rig.c.signed_in());
     assert_eq!(rig.saved.borrow().cleared, 0);
     assert!(rig.c.current().is_some(), "музыка играет дальше");
-    let (renew, refresh) = renew_job(&rig);
+    let (renew, refresh) = rig.renew_job();
     assert_eq!(refresh, "продлить");
 
     // Ещё отказ, пока продлеваем: второй запрос не нужен.
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
-    assert!(!has_renew(&rig));
+    assert!(!rig.has_renew());
 
     // Сервер не прислал новый refresh-токен: остаётся старый.
     rig.done(Done::Renewed(
@@ -569,20 +607,20 @@ fn a_rejected_token_is_renewed_instead_of_logging_out() {
     assert!(rig.c.signed_in());
     assert_eq!(rig.saved.borrow().token.as_deref(), Some("новый"));
     assert_eq!(
-        account_seq(&rig),
+        rig.account_seq(),
         seq,
         "аккаунт не дошёл — спрашиваем снова"
     );
 
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
-    assert_eq!(renew_job(&rig).1, "продлить");
+    assert_eq!(rig.renew_job().1, "продлить");
 }
 
 #[test]
 fn a_refused_renewal_logs_out() {
     let mut rig = Rig::with(Some(renewable(None)), true, []);
-    rig.done(Done::Account(account_seq(&rig), Err(Error::auth("401"))));
-    let (renew, _) = renew_job(&rig);
+    rig.done(Done::Account(rig.account_seq(), Err(Error::auth("401"))));
+    let (renew, _) = rig.renew_job();
     rig.done(Done::Renewed(renew, Err(Error::auth("invalid_grant"))));
     assert!(!rig.c.signed_in());
     assert!(rig.c.login().expired);
@@ -593,31 +631,31 @@ fn a_refused_renewal_logs_out() {
 #[test]
 fn a_renewal_without_network_keeps_the_login_and_tries_again_later() {
     let mut rig = Rig::with(Some(renewable(None)), true, []);
-    let seq = account_seq(&rig);
+    let seq = rig.account_seq();
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
-    let (renew, _) = renew_job(&rig);
+    let (renew, _) = rig.renew_job();
     rig.done(Done::Renewed(renew, Err(Error::server("503"))));
     assert!(rig.c.signed_in());
     assert_eq!(rig.c.notice(), Some(Notice::Failed(ErrorKind::Server)));
     rig.done(Done::Account(seq, Err(Error::auth("401"))));
-    assert!(has_renew(&rig));
+    assert!(rig.has_renew());
 }
 
 #[test]
 fn a_login_near_its_end_is_renewed_at_start() {
     let rig = Rig::with(Some(renewable(Some(NOW + DAY))), true, []);
-    assert!(has_renew(&rig));
+    assert!(rig.has_renew());
     assert!(rig.c.signed_in(), "старый токен пока работает");
     let rig = Rig::with(Some(renewable(Some(NOW - DAY))), true, []);
-    assert!(has_renew(&rig), "кончился — тоже продлеваем");
+    assert!(rig.has_renew(), "кончился — тоже продлеваем");
     let rig = Rig::with(Some(renewable(Some(NOW + 300 * DAY))), true, []);
-    assert!(!has_renew(&rig), "до конца далеко");
+    assert!(!rig.has_renew(), "до конца далеко");
 }
 
 #[test]
 fn a_renewal_after_logout_is_dropped() {
     let mut rig = Rig::with(Some(renewable(Some(NOW))), true, []);
-    let (renew, _) = renew_job(&rig);
+    let (renew, _) = rig.renew_job();
     rig.cmd(Command::Logout);
     rig.done(Done::Renewed(renew, Ok(renewable(Some(NOW + 365 * DAY)))));
     assert!(!rig.c.signed_in());
@@ -645,10 +683,7 @@ fn the_wave_starts_and_plays_its_first_track() {
     rig.calls();
     rig.cmd(Command::StartWave);
     assert!(rig.c.wave_starting());
-    let seq = rig.job(|j| match j {
-        Job::WaveStart { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let seq = rig.wave_start_seq();
     rig.done(Done::WaveStarted(seq, Ok(batch("s1", &["1", "2", "3"]))));
     assert_eq!(rig.c.playback(), Playback::Loading);
     assert!(
@@ -670,8 +705,8 @@ fn the_wave_starts_and_plays_its_first_track() {
 
 #[test]
 fn a_load_that_was_overtaken_never_plays() {
-    // В app.rs «вперёд» во время загрузки последнего трека уходил в тишину,
-    // а пришедшая загрузка всё равно запускала трек.
+    // «Вперёд» во время загрузки последнего трека — тишина, и опоздавшая
+    // загрузка её не нарушает.
     let mut rig = Rig::new();
     rig.find("x", &["1", "2"]);
     rig.cmd(Command::PlayResult(1));
@@ -765,6 +800,14 @@ fn the_end_of_the_queue_keeps_the_track_in_the_media_panel_on_pause() {
 }
 
 #[test]
+fn the_end_signal_reaches_the_sink() {
+    // Настоящий плеер зовёт on_end из потока звука: контроллер отдаёт его приёмнику.
+    let rig = Rig::new();
+    (rig.c.sink)(Signal::Ended(Ticket(9)));
+    assert_eq!(*rig.signals.lock().unwrap(), [Signal::Ended(Ticket(9))]);
+}
+
+#[test]
 fn a_track_that_failed_to_load_says_so_and_the_next_plays() {
     let mut rig = Rig::new();
     rig.wave(&["1", "2", "3", "4"]);
@@ -842,18 +885,9 @@ fn only_the_current_track_gets_its_cover() {
     rig.wave(&["1", "2", "3", "4"]);
     let old = rig.ticket();
     rig.signal(Signal::Ended(old));
-    let cover = Arc::new(Cover {
-        width: 1,
-        height: 1,
-        rgba: vec![0; 4],
-        palette: crate::cover::Palette {
-            accents: vec![[1, 2, 3]],
-            background: [0, 0, 0],
-        },
-    });
-    rig.done(Done::Cover(old, Ok(cover.clone())));
+    rig.done(Done::Cover(old, Ok(cover())));
     assert!(rig.c.cover().is_none());
-    rig.done(Done::Cover(rig.ticket(), Ok(cover)));
+    rig.done(Done::Cover(rig.ticket(), Ok(cover())));
     assert!(rig.c.cover().is_some());
     assert!(rig.changed(Changes::COVER));
 }
@@ -927,7 +961,7 @@ fn search_waits_for_a_pause_in_typing() {
     rig.cmd(Command::SetQuery("ки".into()));
     let first = rig.c.search_seq;
     assert_eq!(
-        rig.has_timer(Timer::Debounce(first)),
+        rig.delay(Timer::Debounce(first)),
         Some(Duration::from_millis(300))
     );
     rig.cmd(Command::SetQuery("кино".into()));
@@ -1028,7 +1062,6 @@ fn a_reopened_device_gets_the_volume_and_the_analysis_back() {
 
 #[test]
 fn a_device_that_will_not_open_is_retried_five_times_then_silence() {
-    // Попытки есть и до первого трека: в app.rs их счётчик начинался с нуля.
     let mut rig = Rig::with(
         Some(token()),
         true,
@@ -1039,7 +1072,7 @@ fn a_device_that_will_not_open_is_retried_five_times_then_silence() {
     rig.signal(Signal::DeviceLost(rig.c.device_seq));
     for _ in 0..5 {
         let seq = rig.c.device_seq;
-        assert_eq!(rig.has_timer(Timer::DeviceRetry(seq)), Some(secs(2)));
+        assert_eq!(rig.delay(Timer::DeviceRetry(seq)), Some(secs(2)));
         assert_eq!(rig.c.position(), secs(10), "место помним все попытки");
         rig.fire(Timer::DeviceRetry(seq));
     }
@@ -1088,11 +1121,9 @@ fn shuffle_keeps_the_track_playing_and_off_restores_the_order() {
     assert!(rig.c.shuffle());
     assert_eq!(rig.playing().as_deref(), Some("3"));
     assert!(rig.calls().is_empty(), "трек не прерывается");
-    let order: Vec<_> = rig.c.queue().in_order().map(|t| t.id.clone()).collect();
-    assert_ne!(order, ["3", "1", "2", "4", "5", "6", "7", "8"]);
+    assert_ne!(rig.order(), ["3", "1", "2", "4", "5", "6", "7", "8"]);
     rig.cmd(Command::ToggleShuffle);
-    let order: Vec<_> = rig.c.queue().in_order().map(|t| t.id.clone()).collect();
-    assert_eq!(order, ["1", "2", "3", "4", "5", "6", "7", "8"]);
+    assert_eq!(rig.order(), ["1", "2", "3", "4", "5", "6", "7", "8"]);
     assert_eq!(rig.c.queue().pos(), Some(2));
 }
 
@@ -1144,8 +1175,7 @@ fn the_account_brings_likes_and_an_old_login_does_not() {
         _ => None,
     });
     rig.cmd(Command::Logout);
-    rig.done(Done::Code(1, Ok(code())));
-    rig.done(Done::Polled(1, Poll::Done(token())));
+    rig.enter_code();
     assert!(rig.c.signed_in());
     rig.done(Done::Ratings(old, Ok((vec!["1:a1".into()], vec![]))));
     assert_eq!(rig.c.liked_count(), 0);
@@ -1346,10 +1376,7 @@ fn a_failed_wave_feedback_is_only_logged() {
 #[test]
 fn own_playlists_load_once_and_wait_for_the_account() {
     let mut rig = Rig::new();
-    let account = rig.job(|j| match j {
-        Job::Account { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let account = rig.account_seq();
     rig.cmd(Command::LoadOwn);
     assert!(rig.c.own().loading);
     assert!(rig.changed(Changes::OWN));
@@ -1376,13 +1403,49 @@ fn own_playlists_load_once_and_wait_for_the_account() {
     assert_eq!(rig.c.own().playlists.len(), 2);
 
     rig.cmd(Command::LoadOwn);
-    let seq = rig.job(|j| match j {
-        Job::Playlists { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let seq = rig.playlists_seq();
     rig.done(Done::Playlists(seq, Err(Error::server("нет"))));
     assert!(rig.c.own().failed);
     assert_eq!(rig.c.notice(), None, "неудачу показывает сам список");
+}
+
+#[test]
+fn the_first_playlists_get_their_covers() {
+    let mut rig = Rig::new();
+    rig.account();
+    rig.cmd(Command::LoadOwn);
+    let seq = rig.playlists_seq();
+    // Десять плейлистов, у второго обложки нет.
+    let lists = (0..10)
+        .map(|k| Playlist {
+            cover_uri: (k != 1).then(|| format!("avatars.yandex.net/{k}/%%")),
+            ..playlist(k, "Плейлист")
+        })
+        .collect();
+    rig.done(Done::Playlists(seq, Ok(lists)));
+    let mut covers: Vec<_> = rig
+        .fx
+        .jobs
+        .iter()
+        .filter_map(|j| match j {
+            Job::PlaylistCover { kind, url, .. } => Some((*kind, url.clone())),
+            _ => None,
+        })
+        .collect();
+    covers.sort();
+    assert_eq!(
+        covers.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
+        [0, 2, 3, 4, 5, 6, 7],
+        "первые восемь, у кого обложка есть"
+    );
+    assert_eq!(covers[0].1, "https://avatars.yandex.net/0/100x100");
+
+    rig.done(Done::PlaylistCover(seq, 2, Ok(cover())));
+    assert!(rig.changed(Changes::OWN));
+    assert!(rig.c.own().covers.contains_key(&2));
+    // Ответ на прошлую загрузку списка не нужен.
+    rig.done(Done::PlaylistCover(seq - 1, 3, Ok(cover())));
+    assert!(!rig.c.own().covers.contains_key(&3));
 }
 
 #[test]
@@ -1462,8 +1525,7 @@ fn a_late_collection_does_not_override_what_was_started_after() {
     rig.cmd(Command::PlayLiked);
     let old = rig.collection_seq();
     rig.cmd(Command::Logout);
-    rig.done(Done::Code(1, Ok(code())));
-    rig.done(Done::Polled(1, Poll::Done(token())));
+    rig.enter_code();
     rig.done(Done::Collection(old, Source::Liked, Ok(tracks(&["1"]))));
     assert!(rig.c.queue().is_empty());
 }
@@ -1472,10 +1534,7 @@ fn a_late_collection_does_not_override_what_was_started_after() {
 fn a_playlist_plays_and_cancels_a_starting_wave() {
     let mut rig = Rig::signed(&[], &[]);
     rig.cmd(Command::LoadOwn);
-    let seq = rig.job(|j| match j {
-        Job::Playlists { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let seq = rig.playlists_seq();
     rig.done(Done::Playlists(
         seq,
         Ok(vec![playlist(1001, "Вечер"), playlist(1002, "Утро")]),
@@ -1513,10 +1572,7 @@ fn a_playlist_plays_and_cancels_a_starting_wave() {
 fn logout_forgets_the_collection() {
     let mut rig = Rig::signed(&["1", "2"], &["3"]);
     rig.cmd(Command::LoadOwn);
-    let seq = rig.job(|j| match j {
-        Job::Playlists { seq, .. } => Some(*seq),
-        _ => None,
-    });
+    let seq = rig.playlists_seq();
     rig.done(Done::Playlists(seq, Ok(vec![playlist(1001, "Вечер")])));
     rig.cmd(Command::Logout);
     assert!(rig.changed(Changes::LIKES | Changes::OWN));
@@ -1527,38 +1583,20 @@ fn logout_forgets_the_collection() {
     assert!(rig.c.own().playlists.is_empty(), "ответ прежнего входа");
 }
 
-#[test]
-fn the_end_signal_reaches_the_sink() {
-    // Настоящий плеер зовёт on_end из потока звука: контроллер отдаёт его приёмнику.
-    let rig = Rig::new();
-    (rig.c.sink)(Signal::Ended(Ticket(9)));
-    assert_eq!(*rig.signals.lock().unwrap(), [Signal::Ended(Ticket(9))]);
-}
-
-/// Запрос текста в последней выдаче: номер и трек.
-fn lyrics_job(rig: &Rig) -> Option<(u64, String)> {
-    rig.fx.jobs.iter().find_map(|j| match j {
-        Job::Lyrics { seq, track_id, .. } => Some((*seq, track_id.clone())),
-        _ => None,
-    })
-}
-
-fn words(text: &str) -> Lyrics {
-    Lyrics::from_text(text).unwrap()
-}
+// ——— Текст песни ———
 
 #[test]
 fn lyrics_load_only_while_shown_and_follow_the_track() {
     let mut rig = Rig::new();
     rig.wave(&["1", "2", "3"]);
     assert!(
-        lyrics_job(&rig).is_none(),
+        rig.lyrics_job().is_none(),
         "текст не показывают — не грузим"
     );
     assert!(rig.c.lyrics().is_none());
 
     rig.cmd(Command::ShowLyrics(true));
-    let (seq, id) = lyrics_job(&rig).unwrap();
+    let (seq, id) = rig.lyrics_job().unwrap();
     assert_eq!(id, "1");
     assert!(matches!(rig.c.lyrics(), Some(LyricsState::Loading)));
     assert!(rig.changed(Changes::LYRICS));
@@ -1567,12 +1605,12 @@ fn lyrics_load_only_while_shown_and_follow_the_track() {
 
     // Следующий трек — его текст сразу.
     rig.cmd(Command::Next);
-    assert_eq!(lyrics_job(&rig).unwrap().1, "2");
+    assert_eq!(rig.lyrics_job().unwrap().1, "2");
 
     // Спрятали текст: следующему треку он не нужен.
     rig.cmd(Command::ShowLyrics(false));
     rig.cmd(Command::Next);
-    assert!(lyrics_job(&rig).is_none());
+    assert!(rig.lyrics_job().is_none());
     assert!(rig.c.lyrics().is_none(), "это текст прошлого трека");
 }
 
@@ -1581,21 +1619,21 @@ fn lyrics_are_not_asked_twice_but_a_failure_is_retried() {
     let mut rig = Rig::new();
     rig.wave(&["1", "2"]);
     rig.cmd(Command::ShowLyrics(true));
-    let (seq, _) = lyrics_job(&rig).unwrap();
+    let (seq, _) = rig.lyrics_job().unwrap();
     rig.done(Done::Lyrics(seq, Ok(None)));
     assert!(matches!(rig.c.lyrics(), Some(LyricsState::Missing)));
     rig.cmd(Command::ShowLyrics(false));
     rig.cmd(Command::ShowLyrics(true));
-    assert!(lyrics_job(&rig).is_none(), "что текста нет, уже знаем");
+    assert!(rig.lyrics_job().is_none(), "что текста нет, уже знаем");
 
     rig.cmd(Command::Next);
-    let (seq, _) = lyrics_job(&rig).unwrap();
+    let (seq, _) = rig.lyrics_job().unwrap();
     rig.done(Done::Lyrics(seq, Err(Error::server("503"))));
     assert!(matches!(rig.c.lyrics(), Some(LyricsState::Failed)));
     assert_eq!(rig.c.notice(), None, "текст не главное: без сообщения");
     rig.cmd(Command::ShowLyrics(true));
     assert_eq!(
-        lyrics_job(&rig).unwrap().1,
+        rig.lyrics_job().unwrap().1,
         "2",
         "не загрузился — просим снова"
     );
@@ -1606,62 +1644,8 @@ fn lyrics_of_a_track_already_gone_are_dropped() {
     let mut rig = Rig::new();
     rig.wave(&["1", "2"]);
     rig.cmd(Command::ShowLyrics(true));
-    let (old, _) = lyrics_job(&rig).unwrap();
+    let (old, _) = rig.lyrics_job().unwrap();
     rig.cmd(Command::Next);
     rig.done(Done::Lyrics(old, Ok(Some(words("чужой")))));
     assert!(matches!(rig.c.lyrics(), Some(LyricsState::Loading)));
-}
-
-#[test]
-fn the_first_playlists_get_their_covers() {
-    let mut rig = Rig::new();
-    let account = account_seq(&rig);
-    rig.done(Done::Account(account, Ok(me())));
-    rig.cmd(Command::LoadOwn);
-    let seq = rig.job(|j| match j {
-        Job::Playlists { seq, .. } => Some(*seq),
-        _ => None,
-    });
-    // Десять плейлистов, у второго обложки нет.
-    let lists = (0..10)
-        .map(|k| Playlist {
-            cover_uri: (k != 1).then(|| format!("avatars.yandex.net/{k}/%%")),
-            ..playlist(k, "Плейлист")
-        })
-        .collect();
-    rig.done(Done::Playlists(seq, Ok(lists)));
-    let mut covers: Vec<_> = rig
-        .fx
-        .jobs
-        .iter()
-        .filter_map(|j| match j {
-            Job::PlaylistCover { kind, url, .. } => Some((*kind, url.clone())),
-            _ => None,
-        })
-        .collect();
-    covers.sort();
-    assert_eq!(
-        covers.iter().map(|(k, _)| *k).collect::<Vec<_>>(),
-        [0, 2, 3, 4, 5, 6, 7],
-        "первые восемь, у кого обложка есть"
-    );
-    assert_eq!(covers[0].1, "https://avatars.yandex.net/0/100x100");
-
-    let cover = |r: u8| {
-        Arc::new(Cover {
-            rgba: vec![r, 0, 0, 255],
-            width: 1,
-            height: 1,
-            palette: crate::cover::Palette {
-                accents: vec![[r, 0, 0]],
-                background: [0, 0, 0],
-            },
-        })
-    };
-    rig.done(Done::PlaylistCover(seq, 2, Ok(cover(1))));
-    assert!(rig.changed(Changes::OWN));
-    assert!(rig.c.own().covers.contains_key(&2));
-    // Ответ на прошлую загрузку списка не нужен.
-    rig.done(Done::PlaylistCover(seq - 1, 3, Ok(cover(2))));
-    assert!(!rig.c.own().covers.contains_key(&3));
 }
