@@ -28,12 +28,16 @@ const PIN_SIZE: f32 = 14.0;
 const HEART: f32 = 22.0;
 pub const HEART_ROOM: f32 = HEART + GAP;
 /// Полка на старте: сколько плиток, их сторона, зазор, значок без обложки и отступ
-/// снизу.
+/// от шапки.
 const SHELF_TILES: usize = 5;
-const SHELF_TILE: f32 = 68.0;
-const SHELF_GAP: f32 = 16.0;
-const SHELF_ICON: f32 = 24.0;
-const SHELF_BOTTOM: f32 = 14.0;
+const SHELF_TILE: f32 = 72.0;
+const SHELF_GAP: f32 = 11.0;
+const SHELF_ICON: f32 = 26.0;
+const SHELF_TOP: f32 = 18.0;
+/// Плитка «Моей волны» на старте и насколько название ниже её верха: название
+/// с клавишей под ним стоят посередине плитки.
+pub const IDLE_TILE: f32 = 60.0;
+pub const IDLE_TITLE_DROP: f32 = 4.0;
 
 pub struct Hero {
     host: Entity<Host>,
@@ -199,14 +203,14 @@ impl Render for Hero {
 
         let cover = match &self.picture {
             _ if idle => div()
-                .size(px(COVER))
+                .size(px(IDLE_TILE))
                 .flex_none()
                 .rounded(px(6.))
                 .bg(Rgba { a: 0.22, ..accent })
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icons::icon(icons::WAVE, COVER / 2.0).text_color(accent))
+                .child(icons::icon(icons::WAVE, IDLE_TILE / 2.0).text_color(accent))
                 .into_any_element(),
             Some(picture) => img(ImageSource::Render(picture.clone()))
                 .size(px(COVER))
@@ -229,9 +233,11 @@ impl Render for Hero {
             // Место под название: его рисует отдельная часть карточки (`Title`),
             // потому что длинное название движется, а шапку ради этого каждый кадр
             // пересобирать незачем.
+            .pt(px(if idle { IDLE_TITLE_DROP } else { 0.0 }))
             .child(div().h(px(TITLE_HEIGHT)))
             .child(if idle {
                 div()
+                    .mt(px(6.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -327,7 +333,6 @@ impl Render for Hero {
             .flex()
             .flex_col()
             .child(row)
-            .child(div().flex_1())
             .children(shelf)
             .children(pin)
     }
@@ -372,7 +377,7 @@ impl Hero {
             .flex()
             .gap(px(SHELF_GAP))
             .px(px(PAD))
-            .pb(px(SHELF_BOTTOM))
+            .mt(px(SHELF_TOP))
             .child(liked)
             .children(lists)
     }

@@ -1072,10 +1072,19 @@ impl Render for Card {
             VIZ_HEIGHT
         };
         // Название — в строке шапки справа от обложки, отдельной частью: оно движется.
+        // Ничего не играет: на месте визуализатора полка своего, его самого нет.
+        let ctl = self.host.read(cx).ctl();
+        let idle = ctl.current().is_none() && !ctl.wave_starting();
+        // На старте плитка волны меньше обложки: название ближе к краю и чуть ниже.
+        let (tile, drop) = if idle {
+            (hero::IDLE_TILE, hero::IDLE_TITLE_DROP)
+        } else {
+            (hero::COVER, 0.0)
+        };
         let title = StyleRefinement::default()
             .absolute()
-            .left(px(hero::PAD + hero::COVER + hero::GAP))
-            .top(px(hero::PAD))
+            .left(px(hero::PAD + tile + hero::GAP))
+            .top(px(hero::PAD + drop))
             .w(px(title_room()))
             .h(px(hero::TITLE_HEIGHT));
         // Подсказка — поверх нижних рядов визуализатора, над шкалой трека.
@@ -1131,9 +1140,6 @@ impl Render for Card {
                 .child(self.login.clone().cached(above()))
                 .child(self.line.clone().cached(bottom));
         }
-        // Ничего не играет: на месте визуализатора полка своего, его самого нет.
-        let ctl = self.host.read(cx).ctl();
-        let idle = ctl.current().is_none() && !ctl.wave_starting();
         if self.mode == Mode::Player && idle {
             return card
                 .child(drag_zone(LINE))
