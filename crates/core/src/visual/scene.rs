@@ -3,7 +3,7 @@
 //! Источник цвета у всех фигур один — градиент акцентов обложки, растянутый на всю
 //! ширину холста: фигура в точке x получает цвет градиента в x. Поэтому у слоя есть
 //! только непрозрачность. Слой — это фигуры с одной заливкой: интерфейс рисует его
-//! одним путём, это намного дешевле, чем по пути на каждую полоску.
+//! за раз, а это намного дешевле, чем по фигуре.
 
 use std::ops::Range;
 
@@ -21,7 +21,7 @@ pub enum Paint {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
     /// Прямоугольник со скруглёнными углами. Радиус больше половины короткой стороны
-    /// рисуется как половина: так скругляют и iced, и CSS.
+    /// рисуется как половина: так скругляют и gpui, и CSS.
     Rect {
         x: f32,
         y: f32,
@@ -29,8 +29,30 @@ pub enum Shape {
         h: f32,
         radius: f32,
     },
-    /// Ломаная: [`Scene::points`] с этими номерами.
-    Line { points: Range<usize> },
+    /// Линия через [`Scene::points`] с этими номерами: ломаная или, если `smooth`,
+    /// гладкая кривая по ним как по опорам (см. [`Shape::smooth`]). Бывает только
+    /// в слое линий.
+    Line { points: Range<usize>, smooth: bool },
+    /// Область под линией через [`Scene::points`] с этими номерами, слева направо;
+    /// `smooth` — как у [`Shape::Line`]. Снизу она замкнута до нижнего края холста:
+    /// рисующий сам опускает её края на высоту холста. Бывает только в слое заливки.
+    Area { points: Range<usize>, smooth: bool },
+}
+
+impl Shape {
+    /// Провести ли кривую гладко по опорам, как `quadraticCurveTo` по серединам
+    /// в прототипе: от первой опоры прямо к середине первого отрезка, дальше
+    /// квадратичными изгибами через середины соседних отрезков, каждый тянет к себе
+    /// своя опора, и от середины последнего отрезка прямо к последней опоре.
+    ///
+    /// Кривая не выходит из прямоугольника своих опор: если опоры внутри холста,
+    /// внутри и она. Рисующему так дешевле: изгиб — одна кривая, а не десяток отрезков.
+    pub const fn smooth(&self) -> bool {
+        match self {
+            Self::Line { smooth, .. } | Self::Area { smooth, .. } => *smooth,
+            Self::Rect { .. } => false,
+        }
+    }
 }
 
 /// Слой: заливка и номера его фигур.
@@ -63,7 +85,7 @@ impl Scene {
         })
     }
 
-    /// Точки ломаной [`Shape::Line`].
+    /// Точки ломаной [`Shape::Line`] или кривой над областью [`Shape::Area`].
     pub fn points(&self, line: &Range<usize>) -> &[[f32; 2]] {
         self.points.get(line.clone()).unwrap_or_default()
     }
@@ -94,6 +116,13 @@ impl Scene {
             l.shapes.end = self.shapes.len();
         }
     }
+
+    /// Дописать точки фигуры; возвращает их номера.
+    fn extend(&mut self, points: impl IntoIterator<Item = [f32; 2]>) -> Range<usize> {
+        let start = self.points.len();
+        self.points.extend(points);
+        start..self.points.len()
+    }
 }
 
 /// Добавляет фигуры в слой заливки.
@@ -108,6 +137,24 @@ impl Fills<'_> {
     pub fn circle(&mut self, x: f32, y: f32, r: f32) {
         self.rect(x - r, y - r, 2.0 * r, 2.0 * r, r);
     }
+
+    /// Область под ломаной `points` (слева направо) до нижнего края холста.
+    pub fn area(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
+        let points = self.0.extend(points);
+        self.0.push(Shape::Area {
+            points,
+            smooth: false,
+        });
+    }
+
+    /// Область под гладкой кривой по опорам `points` ([`Shape::smooth`]).
+    pub fn smooth_area(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
+        let points = self.0.extend(points);
+        self.0.push(Shape::Area {
+            points,
+            smooth: true,
+        });
+    }
 }
 
 /// Добавляет ломаные в слой линий.
@@ -115,10 +162,19 @@ pub struct Strokes<'a>(&'a mut Scene);
 
 impl Strokes<'_> {
     pub fn line(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
-        let scene = &mut *self.0;
-        let start = scene.points.len();
-        scene.points.extend(points);
-        let end = scene.points.len();
-        scene.push(Shape::Line { points: start..end });
+        let points = self.0.extend(points);
+        self.0.push(Shape::Line {
+            points,
+            smooth: false,
+        });
+    }
+
+    /// Гладкая кривая по опорам `points` ([`Shape::smooth`]).
+    pub fn smooth_line(&mut self, points: impl IntoIterator<Item = [f32; 2]>) {
+        let points = self.0.extend(points);
+        self.0.push(Shape::Line {
+            points,
+            smooth: true,
+        });
     }
 }

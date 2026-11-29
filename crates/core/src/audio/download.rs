@@ -13,6 +13,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use crate::Result;
 
+/// Сколько байтов читать из сети за раз.
+const CHUNK: usize = 64 * 1024;
+
 #[derive(Default)]
 struct State {
     /// Сколько байтов уже в файле.
@@ -73,7 +76,7 @@ impl Stream {
     }
 
     /// Качать из `body` в фоновом потоке.
-    fn spawn(mut body: impl Read + Send + 'static, len: Option<u64>) -> Result<Self> {
+    fn spawn(body: impl Read + Send + 'static, len: Option<u64>) -> Result<Self> {
         let (file, _path) = temp_file()?;
         let shared = Arc::new(Shared {
             file,
@@ -85,36 +88,7 @@ impl Stream {
         let bg = shared.clone();
         std::thread::Builder::new()
             .name("download".into())
-            .spawn(move || {
-                let mut chunk = vec![0u8; 64 * 1024];
-                loop {
-                    // Читателя больше нет или трек отменили: качать незачем.
-                    if Arc::strong_count(&bg) == 1 || bg.lock().cancelled {
-                        return;
-                    }
-                    let have = bg.lock().have;
-                    let res = match body.read(&mut chunk) {
-                        Ok(n) => write_all_at(&bg.file, &chunk[..n], have).map(|()| n),
-                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(e) => Err(e),
-                    };
-                    let mut st = bg.lock();
-                    match res {
-                        Ok(0) => st.done = true,
-                        Ok(n) => st.have += n as u64,
-                        Err(e) => {
-                            st.error = Some(e.to_string());
-                            st.done = true;
-                        }
-                    }
-                    let done = st.done;
-                    drop(st);
-                    bg.cv.notify_all();
-                    if done {
-                        return;
-                    }
-                }
-            })?;
+            .spawn(move || download(bg, body))?;
         Ok(Self {
             shared,
             len,
@@ -181,6 +155,44 @@ impl Seek for Stream {
     }
 }
 
+/// Поток загрузки: дописывает тело в файл и будит читателя после каждого куска.
+fn download(shared: Arc<Shared>, mut body: impl Read) {
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        // Читателя больше нет или трек отменили: качать незачем.
+        if Arc::strong_count(&shared) == 1 {
+            return;
+        }
+        let have = {
+            let st = shared.lock();
+            if st.cancelled {
+                return;
+            }
+            st.have
+        };
+        let res = match body.read(&mut chunk) {
+            Ok(n) => write_all_at(&shared.file, &chunk[..n], have).map(|()| n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => Err(e),
+        };
+        let mut st = shared.lock();
+        match res {
+            Ok(0) => st.done = true,
+            Ok(n) => st.have += n as u64,
+            Err(e) => {
+                st.error = Some(e.to_string());
+                st.done = true;
+            }
+        }
+        let done = st.done;
+        drop(st);
+        shared.cv.notify_all();
+        if done {
+            return;
+        }
+    }
+}
+
 /// Временный файл, который исчезнет сам, когда его закроют (или упадёт процесс).
 fn temp_file() -> io::Result<(File, std::path::PathBuf)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -195,11 +207,15 @@ fn temp_file() -> io::Result<(File, std::path::PathBuf)> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        // FILE_FLAG_DELETE_ON_CLOSE: система удалит файл, когда закроется последний дескриптор.
-        opts.custom_flags(0x0400_0000);
-        // FILE_ATTRIBUTE_TEMPORARY: держать в памяти и не сбрасывать на диск без нужды —
-        // иначе каждый трек пишется на диск перед тем, как его удалить.
-        opts.attributes(0x100);
+
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_TEMPORARY, FILE_FLAG_DELETE_ON_CLOSE,
+        };
+        // Система удалит файл, когда закроется последний дескриптор.
+        opts.custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0);
+        // Держать в памяти и не сбрасывать на диск без нужды: иначе каждый трек
+        // пишется на диск перед тем, как его удалить.
+        opts.attributes(FILE_ATTRIBUTE_TEMPORARY.0);
     }
     let file = opts.open(&path)?;
     // На Unix открытый файл можно удалить сразу: место освободится после закрытия.

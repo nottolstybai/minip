@@ -50,15 +50,60 @@ pub fn load(url: &str) -> Result<Cover> {
 
 /// Сколько корзин по оттенку: по 30°.
 const HUE_BINS: usize = 12;
+/// Берём каждый такой пиксель: у обложки 200×200 это ~5700 точек, хватает с запасом.
+const PIXEL_STEP: usize = 7;
+const MAX_ACCENTS: usize = 3;
+
+/// Контраст акцента с фоном по WCAG. Светлота HSL не равна видимой яркости: при одной
+/// и той же светлоте синий тонет в тёмном фоне (2,7:1), а жёлтый слепит (15:1).
+const CONTRAST: std::ops::RangeInclusive<f32> = 6.0..=12.5;
+
+/// Пиксели одного оттенка: сумма весов и сумма цветов с весом.
+#[derive(Clone, Copy, Default)]
+struct Bin {
+    weight: f32,
+    sum: [f32; 3],
+}
+
+impl Bin {
+    /// Средний цвет корзины с учётом весов.
+    fn color(&self) -> [f32; 3] {
+        self.sum.map(|c| c / self.weight)
+    }
+}
 
 fn palette(rgba: &[u8]) -> Palette {
-    // (вес, сумма цветов с весом) по корзинам оттенка. Вес — насыщенность × яркость,
-    // так серые и тёмные пиксели почти не влияют на выбор.
-    let mut bins = [(0.0f32, [0.0f32; 3]); HUE_BINS];
+    let (bins, average) = hue_bins(rgba);
+    let picked = main_hues(&bins);
+    // Фон берёт оттенок главного цвета, а не среднего: среднее у ярких обложек грязное.
+    let base = picked.first().map_or(average, |&i| bins[i].color());
+    let background = adjust(base, 0.0..=0.3, 0.1..=0.1);
+    let accents: Vec<[u8; 3]> = if picked.is_empty() {
+        // Обложка без ярких цветов: светлый оттенок её среднего цвета.
+        vec![adjust(average, 0.0..=0.1, 0.78..=0.78)]
+    } else {
+        picked
+            .iter()
+            .map(|&i| adjust(bins[i].color(), 0.55..=1.0, 0.6..=0.72))
+            .collect()
+    };
+    let accents = accents
+        .into_iter()
+        .map(|a| readable(a, background))
+        .collect();
+    Palette {
+        accents,
+        background,
+    }
+}
+
+/// Корзины по оттенку и средний цвет обложки. Вес пикселя — насыщенность × яркость:
+/// так серые и тёмные пиксели почти не влияют на выбор.
+fn hue_bins(rgba: &[u8]) -> ([Bin; HUE_BINS], [f32; 3]) {
+    let mut bins = [Bin::default(); HUE_BINS];
     let mut average = [0.0f32; 3];
     let mut samples = 0.0f32;
-    // Каждый 7-й пиксель: для обложки 200×200 это ~5700 точек, хватает с запасом.
-    for px in rgba.as_chunks::<4>().0.iter().step_by(7) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(PIXEL_STEP) {
         let rgb = [
             px[0] as f32 / 255.0,
             px[1] as f32 / 255.0,
@@ -74,58 +119,35 @@ fn palette(rgba: &[u8]) -> Palette {
         }
         let w = s * v;
         let bin = &mut bins[(h / 360.0 * HUE_BINS as f32) as usize % HUE_BINS];
-        bin.0 += w;
-        for (sum, c) in bin.1.iter_mut().zip(rgb) {
+        bin.weight += w;
+        for (sum, c) in bin.sum.iter_mut().zip(rgb) {
             *sum += c * w;
         }
     }
-    let average = average.map(|c| c / samples.max(1.0));
+    (bins, average.map(|c| c / samples.max(1.0)))
+}
 
-    // До трёх самых весомых корзин, не соседних друг с другом и не меньше 10% от главной.
-    let mut order: Vec<usize> = (0..HUE_BINS).filter(|&i| bins[i].0 > 0.0).collect();
-    order.sort_by(|&a, &b| bins[b].0.total_cmp(&bins[a].0));
-    let mut picked: Vec<usize> = Vec::with_capacity(3);
+/// До [`MAX_ACCENTS`] самых весомых корзин, не соседних друг с другом и не меньше 10%
+/// от главной; от главной к менее заметным.
+fn main_hues(bins: &[Bin; HUE_BINS]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..HUE_BINS).filter(|&i| bins[i].weight > 0.0).collect();
+    order.sort_by(|&a, &b| bins[b].weight.total_cmp(&bins[a].weight));
+    let mut picked: Vec<usize> = Vec::with_capacity(MAX_ACCENTS);
     for i in order {
         let near = |p: &usize| {
             let d = i.abs_diff(*p);
             d.min(HUE_BINS - d) <= 1
         };
-        if picked.len() == 3
-            || bins[i].0 < bins[picked.first().copied().unwrap_or(i)].0 * 0.1
+        if picked.len() == MAX_ACCENTS
+            || bins[i].weight < bins[picked.first().copied().unwrap_or(i)].weight * 0.1
             || picked.iter().any(near)
         {
             continue;
         }
         picked.push(i);
     }
-
-    // Фон берёт оттенок главного цвета, а не среднего: среднее у ярких обложек грязное.
-    let base = picked
-        .first()
-        .map_or(average, |&i| bins[i].1.map(|c| c / bins[i].0));
-    let background = adjust(base, 0.0..=0.3, 0.1..=0.1);
-    let accents: Vec<[u8; 3]> = if picked.is_empty() {
-        // Обложка без ярких цветов: светлый оттенок её среднего цвета.
-        vec![adjust(average, 0.0..=0.1, 0.78..=0.78)]
-    } else {
-        picked
-            .iter()
-            .map(|&i| adjust(bins[i].1.map(|c| c / bins[i].0), 0.55..=1.0, 0.6..=0.72))
-            .collect()
-    };
-    let accents = accents
-        .into_iter()
-        .map(|a| readable(a, background))
-        .collect();
-    Palette {
-        accents,
-        background,
-    }
+    picked
 }
-
-/// Контраст акцента с фоном по WCAG. Светлота HSL не равна видимой яркости: при одной
-/// и той же светлоте синий тонет в тёмном фоне (2,7:1), а жёлтый слепит (15:1).
-const CONTRAST: std::ops::RangeInclusive<f32> = 6.0..=12.5;
 
 /// Двигать светлоту акцента, пока контраст с фоном не попадёт в [`CONTRAST`].
 /// Оттенок и насыщенность не меняются.
@@ -142,7 +164,7 @@ fn readable(accent: [u8; 3], background: [u8; 3]) -> [u8; 3] {
         } else {
             break;
         }
-        out = hsl_to_rgb(h, s, l).map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8);
+        out = to_bytes(hsl_to_rgb(h, s, l));
     }
     out
 }
@@ -171,12 +193,16 @@ fn adjust(
     l: std::ops::RangeInclusive<f32>,
 ) -> [u8; 3] {
     let (h, sat, light) = hsl(rgb);
-    hsl_to_rgb(
+    to_bytes(hsl_to_rgb(
         h,
         sat.clamp(*s.start(), *s.end()),
         light.clamp(*l.start(), *l.end()),
-    )
-    .map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
+    ))
+}
+
+/// Цвет 0..1 в байты 0..255.
+fn to_bytes(rgb: [f32; 3]) -> [u8; 3] {
+    rgb.map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
 }
 
 #[cfg(test)]

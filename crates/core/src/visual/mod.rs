@@ -1,18 +1,16 @@
 //! Визуализатор: разбор звука и эффекты, которые его рисуют.
 //!
 //! Раз в кадр [`Analysis`] берёт последние семплы из [`crate::audio::SampleRing`]:
-//! спектр по полоскам, осциллограмму, удары баса и уровень. Текущий [`Effect`]
+//! спектр по полоскам, осциллограмму и уровень. Текущий [`Effect`]
 //! сдвигает по ним свою анимацию и складывает фигуры в [`Scene`], а интерфейс
 //! рисует их своими средствами. Сюда нельзя тянуть типы GUI: эффекты не должны
 //! зависеть от того, на чём нарисовано окно.
 
 mod analysis;
-mod bars;
-mod beat;
-mod mirror;
-mod particles;
+mod equalizer;
 mod scene;
 mod scope;
+mod silhouette;
 mod spectrum;
 #[cfg(test)]
 mod testing;
@@ -21,15 +19,10 @@ mod wave;
 pub use analysis::Analysis;
 pub use scene::{Fills, Paint, Scene, Shape, Strokes};
 
-/// Высота «точки покоя»: гребёнка видна, даже когда звука нет.
-const REST: f32 = 2.0;
-/// Непрозрачность гребёнки покоя и всего, что застыло на паузе.
-const DIM: f32 = 0.35;
-
 /// Эффект визуализатора.
 pub trait Effect {
     /// Сдвинуть анимацию на `dt` секунд по свежему разбору звука. Эффекту без своего
-    /// состояния хватает того, что есть в [`Analysis`], и делать тут нечего.
+    /// состояния делать тут нечего.
     fn update(&mut self, _analysis: &Analysis, _dt: f32) {}
 
     /// Сложить в `out` фигуры кадра размером `w`×`h` пикселей; все они должны лежать
@@ -42,40 +35,38 @@ pub trait Effect {
     }
 }
 
-/// Какие эффекты есть.
+/// Какие эффекты есть, в том порядке, в каком их перебирают Tab и клик по
+/// визуализатору.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum EffectKind {
-    /// Полоски спектра снизу вверх.
+    /// Столбики из точек с пиком, который медленно опадает.
     #[default]
-    Bars,
-    /// Те же полоски, симметрично вверх и вниз от средней линии.
-    Mirror,
+    Equalizer,
+    /// Спектр плавной кривой с заливкой, позади — та же кривая из прошлых кадров,
+    /// выше и бледнее, как дальние горы.
+    Silhouette,
     /// Осциллограмма: сама звуковая волна.
     Scope,
-    /// Полоски и искры, которые взлетают на ударах баса.
-    Particles,
 }
 
 impl EffectKind {
-    pub const ALL: [Self; 4] = [Self::Bars, Self::Mirror, Self::Scope, Self::Particles];
+    pub const ALL: [Self; 3] = [Self::Equalizer, Self::Silhouette, Self::Scope];
 
     /// Название для людей.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Bars => "Полоски",
-            Self::Mirror => "Зеркало",
+            Self::Equalizer => "Эквалайзер",
+            Self::Silhouette => "Силуэт",
             Self::Scope => "Осциллограф",
-            Self::Particles => "Искры",
         }
     }
 
     /// Имя в настройках: не меняется, даже если поменяется название.
     pub fn id(self) -> &'static str {
         match self {
-            Self::Bars => "bars",
-            Self::Mirror => "mirror",
+            Self::Equalizer => "equalizer",
+            Self::Silhouette => "silhouette",
             Self::Scope => "scope",
-            Self::Particles => "particles",
         }
     }
 
@@ -101,10 +92,9 @@ impl EffectKind {
     /// Новый эффект этого вида, с чистой анимацией.
     pub fn build(self) -> Box<dyn Effect> {
         match self {
-            Self::Bars => Box::new(bars::Bars),
-            Self::Mirror => Box::new(mirror::Mirror),
+            Self::Equalizer => Box::new(equalizer::Equalizer::default()),
+            Self::Silhouette => Box::new(silhouette::Silhouette::default()),
             Self::Scope => Box::new(scope::Scope),
-            Self::Particles => Box::new(particles::Particles::default()),
         }
     }
 }
@@ -116,8 +106,8 @@ mod tests {
     use super::testing::{RATE, Rig, kicks, noise};
     use super::*;
 
-    /// Громче полной шкалы: бочка, тон и шум вместе. Всё, что может вытолкнуть фигуру
-    /// за край, здесь есть.
+    /// Громче полной шкалы: бочка, тон и шум вместе — всё, что может вытолкнуть фигуру
+    /// за край.
     fn loud(t: usize) -> f32 {
         kicks(t) + 0.4 * (TAU * 330.0 * t as f32 / RATE as f32).sin() + 0.3 * noise(t)
     }
@@ -134,10 +124,16 @@ mod tests {
             for shape in shapes {
                 let (x0, y0, x1, y1) = match shape {
                     Shape::Rect { x, y, w, h, .. } => (*x, *y, x + w, y + h),
-                    Shape::Line { points } => scene.points(points).iter().fold(
-                        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
-                        |(x0, y0, x1, y1), &[x, y]| (x0.min(x), y0.min(y), x1.max(x), y1.max(y)),
-                    ),
+                    // Область замкнута по нижнему краю холста: она внутри, если внутри её кривая.
+                    // Гладкая кривая не выходит из прямоугольника опор: хватит проверить их.
+                    Shape::Line { points, .. } | Shape::Area { points, .. } => {
+                        scene.points(points).iter().fold(
+                            (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+                            |(x0, y0, x1, y1), &[x, y]| {
+                                (x0.min(x), y0.min(y), x1.max(x), y1.max(y))
+                            },
+                        )
+                    }
                 };
                 let eps = 1e-3;
                 if x0 - pad < -eps || y0 - pad < -eps || x1 + pad > w + eps || y1 + pad > h + eps {
@@ -149,13 +145,27 @@ mod tests {
     }
 
     #[test]
+    fn effects_go_round_and_back() {
+        use EffectKind::*;
+        assert_eq!(EffectKind::default(), Equalizer);
+        assert_eq!(Equalizer.next(), Silhouette);
+        assert_eq!(Scope.next(), Equalizer);
+        assert_eq!(Equalizer.previous(), Scope);
+        for kind in EffectKind::ALL {
+            assert_eq!(kind.next().previous(), kind);
+            assert_eq!(EffectKind::from_id(kind.id()), Some(kind));
+        }
+        // Незнакомое имя из настроек — не эффект.
+        assert_eq!(EffectKind::from_id("bars"), None);
+    }
+
+    #[test]
     fn every_effect_stays_inside_its_canvas() {
         let mut rig = Rig::new();
         let mut effects = EffectKind::ALL.map(|k| (k, k.build()));
         let mut scene = Scene::default();
-        // Две секунды громкого звука, две — одной бочки (искры летят и с пустых
-        // полосок), потом секунда тишины, пока всё опадает. Размеры — как в окне,
-        // уже и выше.
+        // Две секунды громкого звука, две — одной бочки, потом секунда тишины, пока
+        // всё опадает. Размеры — как в карточке, ниже, уже и шире.
         for frame in 0..310 {
             let dt = match frame {
                 0..125 => rig.play(loud),
@@ -164,7 +174,7 @@ mod tests {
             };
             for (kind, effect) in &mut effects {
                 effect.update(&rig.analysis, dt);
-                for (w, h) in [(412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
+                for (w, h) in [(408.0, 100.0), (412.0, 38.0), (300.0, 24.0), (640.0, 90.0)] {
                     scene.clear();
                     effect.draw(&rig.analysis, w, h, false, &mut scene);
                     let bad = outside(&scene, w, h);

@@ -2,7 +2,6 @@
 
 use std::time::{Duration, Instant};
 
-use super::beat::Beat;
 use super::spectrum::Spectrum;
 use super::wave::{POINTS, Trigger};
 use crate::audio::{Read, SampleRing};
@@ -16,15 +15,15 @@ const RESUME_GRACE: Duration = Duration::from_millis(100);
 /// Осциллограмма тянется к новой форме за столько секунд: остаётся лёгкий след,
 /// как у люминофора, и форма не дёргается, когда звук резко меняется.
 const WAVE_LAG: f32 = 0.03;
-/// Громкость догоняет громкий звук быстро, а к тихому сползает медленнее: размах
-/// осциллограммы не скачет от удара к удару.
+/// Запаздывание громкости, секунды: громкий звук она догоняет быстро, к тихому
+/// сползает медленнее, и размах осциллограммы не скачет от удара к удару.
 const LEVEL_ATTACK: f32 = 0.05;
 const LEVEL_RELEASE: f32 = 0.5;
-/// Ниже этого значения считаем ровно нулём: иначе экспонента затухает вечно,
-/// и виджет не перестанет заказывать кадры.
+/// Ближе этого к цели считаем, что дошли: иначе экспонента тянется вечно,
+/// и визуализатор не перестаёт заказывать кадры.
 const EPS: f32 = 1e-4;
 
-/// Что слышно сейчас: полоски спектра, осциллограмма, удары баса и уровень.
+/// Что слышно сейчас: полоски спектра, осциллограмма и уровень.
 /// Считается из [`SampleRing`] раз в кадр; эффекты только читают его.
 ///
 /// FFT считается, только когда пришли новые семплы. Если звук не приходит, всё
@@ -35,11 +34,11 @@ pub struct Analysis {
     recent: Box<[f32; SampleRing::LEN]>,
     /// Сколько семплов было записано в кольцо при прошлом чтении.
     seen: u64,
+    /// Когда был прошлый кадр.
     last: Option<Instant>,
     /// Когда кадры пошли снова после перерыва.
     resumed: Option<Instant>,
     spectrum: Spectrum,
-    beat: Beat,
     trigger: Trigger,
     /// Свежая осциллограмма и та, что на экране (тянется к свежей).
     wave_target: [f32; POINTS],
@@ -58,7 +57,6 @@ impl Analysis {
             last: None,
             resumed: None,
             spectrum: Spectrum::new(bars),
-            beat: Beat::default(),
             trigger: Trigger::default(),
             wave_target: [0.0; POINTS],
             wave: [0.0; POINTS],
@@ -72,52 +70,9 @@ impl Analysis {
     /// любой частоте кадров всё двигается одинаково. Возвращает секунды с прошлого
     /// кадра — на столько же должны сдвинуться эффекты.
     pub fn update(&mut self, ring: Option<&SampleRing>, now: Instant) -> f32 {
-        let gap = self
-            .last
-            .map(|t| now.saturating_duration_since(t).as_secs_f32());
-        self.last = Some(now);
-        let dt = match gap {
-            Some(gap) if gap <= MAX_DT => gap,
-            _ => {
-                self.resumed = Some(now);
-                0.0
-            }
-        };
-        let waking = self
-            .resumed
-            .is_some_and(|t| now.saturating_duration_since(t) < RESUME_GRACE);
-
-        let read = ring.map_or(Read::Stale, |r| {
-            r.read(&mut self.seen, now, &mut self.recent)
-        });
-        match read {
-            Read::Stale if waking => {}
-            Read::Stale => {
-                self.spectrum.silence();
-                self.wave_target.fill(0.0);
-                self.loudness = 0.0;
-            }
-            // Звук приходит пачками по 10–40 мс, а кадров бывает больше: на кадре без
-            // новых семплов FFT не нужен.
-            Read::Same => {}
-            Read::Fresh(rate) => {
-                self.spectrum.measure(&self.recent, rate);
-                self.loudness = self.trigger.capture(&*self.recent, &mut self.wave_target);
-            }
-        }
-
-        self.spectrum.smooth(dt);
-        self.beat.update(self.spectrum.bass(), dt);
-        let k = ease(dt, WAVE_LAG);
-        for (w, &t) in self.wave.iter_mut().zip(&self.wave_target) {
-            approach(w, t, k);
-        }
-        let lag = if self.loudness > self.level {
-            LEVEL_ATTACK
-        } else {
-            LEVEL_RELEASE
-        };
-        approach(&mut self.level, self.loudness, ease(dt, lag));
+        let dt = self.step(now);
+        self.listen(ring, now);
+        self.smooth(dt);
         dt
     }
 
@@ -137,14 +92,65 @@ impl Analysis {
         self.level
     }
 
-    /// Удар баса на этом кадре: сила от 0 до 1.
-    pub fn beat(&self) -> Option<f32> {
-        self.beat.onset()
-    }
-
     /// Всё опало: полоски и осциллограмма на нуле, рисовать нечего.
     pub fn silent(&self) -> bool {
         self.bars().iter().all(|&b| b == 0.0) && self.wave.iter().all(|&w| w == 0.0)
+    }
+
+    /// Секунды с прошлого кадра. После перерыва — ноль: с этого кадра отсчитывается
+    /// [`RESUME_GRACE`].
+    fn step(&mut self, now: Instant) -> f32 {
+        let gap = self
+            .last
+            .replace(now)
+            .map(|t| now.saturating_duration_since(t).as_secs_f32());
+        match gap {
+            Some(gap) if gap <= MAX_DT => gap,
+            _ => {
+                self.resumed = Some(now);
+                0.0
+            }
+        }
+    }
+
+    /// Взять свежие семплы и посчитать, куда тянуться полоскам и осциллограмме.
+    fn listen(&mut self, ring: Option<&SampleRing>, now: Instant) {
+        let waking = self
+            .resumed
+            .is_some_and(|t| now.saturating_duration_since(t) < RESUME_GRACE);
+        let read = ring.map_or(Read::Stale, |r| {
+            r.read(&mut self.seen, now, &mut self.recent)
+        });
+        match read {
+            Read::Stale if waking => {}
+            Read::Stale => {
+                self.spectrum.silence();
+                self.wave_target.fill(0.0);
+                self.loudness = 0.0;
+            }
+            // Звук приходит пачками по 10–40 мс, а кадров бывает больше: на кадре без
+            // новых семплов FFT не нужен.
+            Read::Same => {}
+            Read::Fresh(rate) => {
+                self.spectrum.measure(&self.recent, rate);
+                self.loudness = self.trigger.capture(&*self.recent, &mut self.wave_target);
+            }
+        }
+    }
+
+    /// Сдвинуть на `dt` секунд то, что на экране, к посчитанному.
+    fn smooth(&mut self, dt: f32) {
+        self.spectrum.smooth(dt);
+        let k = ease(dt, WAVE_LAG);
+        for (w, &t) in self.wave.iter_mut().zip(&self.wave_target) {
+            approach(w, t, k);
+        }
+        let lag = if self.loudness > self.level {
+            LEVEL_ATTACK
+        } else {
+            LEVEL_RELEASE
+        };
+        approach(&mut self.level, self.loudness, ease(dt, lag));
     }
 }
 
@@ -163,7 +169,7 @@ fn approach(value: &mut f32, target: f32, k: f32) {
 
 #[cfg(test)]
 mod tests {
-    use crate::visual::testing::{RATE, Rig, kicks, noise};
+    use crate::visual::testing::{RATE, Rig};
 
     fn tone(t: usize) -> f32 {
         0.5 * (std::f32::consts::TAU * 200.0 * t as f32 / RATE as f32).sin()
@@ -204,37 +210,5 @@ mod tests {
             "осциллограмма схлопнулась"
         );
         assert!(peak(rig.analysis.bars()) > 0.9 * bars, "полоски упали");
-    }
-
-    /// Когда (в секундах от начала) найдутся удары за `frames` кадров сигнала и какая
-    /// под конец энергия баса.
-    fn beats(signal: fn(usize) -> f32, frames: usize) -> (Vec<f32>, f32) {
-        let mut rig = Rig::new();
-        let mut t = 0.0;
-        let found = (0..frames)
-            .filter_map(|_| {
-                t += rig.play(signal);
-                rig.analysis.beat().map(|_| t)
-            })
-            .collect();
-        (found, rig.analysis.spectrum.bass())
-    }
-
-    #[test]
-    fn beats_follow_the_kick_and_not_steady_noise() {
-        // 4 секунды бочки — 8 ударов. Первый только заводит среднее; остальные
-        // находятся вскоре после начала своего удара: окно FFT и сглаживание дают
-        // задержку около 0,1 с.
-        let (found, _) = beats(kicks, 250);
-        assert!((7..=8).contains(&found.len()), "удары: {found:?}");
-        assert!(
-            found.iter().all(|t| t % 0.5 < 0.15),
-            "удары не в такт: {found:?}"
-        );
-
-        // Шум громкий, бас в нём есть, но ровный: ударов нет.
-        let (found, bass) = beats(noise, 250);
-        assert!(bass > 1e-3, "в шуме должен быть бас: {bass}");
-        assert!(found.is_empty(), "удары в шуме: {found:?}");
     }
 }

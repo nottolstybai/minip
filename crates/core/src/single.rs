@@ -9,6 +9,7 @@ use std::sync::{Mutex, PoisonError};
 
 use crate::Result;
 
+/// Чем кончилась попытка стать первой копией.
 pub enum Claim {
     /// Мы первые: канал слушается.
     First,
@@ -94,6 +95,7 @@ mod platform {
         let name = name();
         // FILE_FLAG_FIRST_PIPE_INSTANCE: если канал уже есть (первая копия работает),
         // создать его не дадут — так и узнаём, что мы вторые.
+        // Экземпляр канала один; внутрь приходит только «show», наружу ничего не идёт.
         // SAFETY: обычный вызов с нашей строкой; дескриптор проверяем ниже.
         let pipe = unsafe {
             CreateNamedPipeW(

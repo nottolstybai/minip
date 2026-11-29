@@ -15,7 +15,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
@@ -30,17 +30,22 @@ use crate::{Error, Result};
 const BUFFER: Duration = Duration::from_millis(500);
 /// Сколько семплов декодер готовит за раз.
 const CHUNK: usize = 4096;
-/// Сколько спать декодеру, когда кольцо полное или трек уже декодирован:
-/// кольцо на 500 мс опустеет не раньше чем через 400 мс.
+/// Сколько спать декодеру, когда кольцо полное или трек уже декодирован: за это
+/// время полное кольцо на 500 мс не успеет опустеть.
 const NAP: Duration = Duration::from_millis(100);
 /// Ожидание колбэка во время перемотки: он отвечает за один свой период (~10 мс).
 const NAP_SEEK: Duration = Duration::from_millis(2);
+/// Больше каналов колбэк не умеет: кадр лежит в массиве этой длины.
 const MAX_CHANNELS: usize = 8;
+/// Значение [`Control::seek`], когда перемотки нет.
 const NO_SEEK: u64 = u64::MAX;
 /// Столько семплов копится для спектра, прежде чем уйти в кольцо визуализатора.
 const TAP_BATCH: usize = 256;
 /// Если интерфейс держит кольцо визуализатора, копим, но не больше этого.
 const TAP_MAX: usize = 4096;
+/// Постоянная времени, с которой колбэк подтягивает громкость к новой, в секундах:
+/// быстрее уха, но без щелчка.
+const GAIN_RAMP: f32 = 0.005;
 
 /// Трек, готовый к воспроизведению: поток открыт, декодер разобрал заголовок.
 pub struct Loaded {
@@ -112,6 +117,18 @@ struct Shared {
     /// Считать ли спектр: когда окно скрыто, визуализатору семплы не нужны.
     analyze: AtomicBool,
     ring: SampleRing,
+    /// Множитель громкости, биты f32. Колбэк подтягивается к нему плавно.
+    gain: AtomicU32,
+}
+
+impl Shared {
+    fn new(analyze: bool) -> Self {
+        Self {
+            analyze: AtomicBool::new(analyze),
+            ring: SampleRing::default(),
+            gain: AtomicU32::new(1.0_f32.to_bits()),
+        }
+    }
 }
 
 pub struct Player {
@@ -132,10 +149,7 @@ impl Player {
     /// потока, если устройство пропало или его поток больше не годится (выдернули
     /// наушники, сменили устройство по умолчанию): тогда плеер надо открыть заново.
     pub fn new(on_device_lost: impl Fn() + Send + 'static) -> Result<Self> {
-        let shared = Arc::new(Shared {
-            analyze: AtomicBool::new(true),
-            ring: SampleRing::default(),
-        });
+        let shared = Arc::new(Shared::new(true));
         let (tracks_tx, tracks_rx) = rtrb::RingBuffer::new(4);
         let (trash_tx, trash_rx) = rtrb::RingBuffer::new(8);
         let (format_tx, format_rx) = mpsc::channel();
@@ -304,6 +318,11 @@ impl Player {
         self.shared.analyze.store(on, Relaxed);
     }
 
+    /// Громкость от 0 до 1.
+    pub fn set_volume(&self, level: f32) {
+        self.shared.gain.store(gain_for(level).to_bits(), Relaxed);
+    }
+
     /// Семплы для визуализатора.
     pub fn samples(&self) -> &SampleRing {
         &self.shared.ring
@@ -314,6 +333,14 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Множитель звука для громкости от 0 до 1. Слух чувствует громкость по логарифму,
+/// поэтому множитель — куб уровня: половина — около −18 дБ, ноль — тишина. Громче
+/// исходного не бывает.
+fn gain_for(level: f32) -> f32 {
+    let level = level.clamp(0.0, 1.0);
+    level * level * level
 }
 
 /// Что делать потоку декодера после шага.
@@ -438,7 +465,11 @@ struct Output {
     /// пауза или нехватка не перепутали левый и правый каналы.
     frame: [f32; MAX_CHANNELS],
     pos: usize,
+    /// Моно-семплы для визуализатора, ещё не отданные в кольцо.
     batch: Vec<f32>,
+    /// Множитель громкости сейчас и доля, на которую он за кадр подходит к цели.
+    gain: f32,
+    gain_step: f32,
 }
 
 impl Output {
@@ -449,6 +480,7 @@ impl Output {
         channels: ChannelCount,
         rate: SampleRate,
     ) -> Self {
+        let gain = f32::from_bits(shared.gain.load(Relaxed));
         Self {
             tracks,
             trash,
@@ -459,6 +491,20 @@ impl Output {
             frame: [0.0; MAX_CHANNELS],
             pos: MAX_CHANNELS,
             batch: Vec::with_capacity(TAP_MAX),
+            gain,
+            gain_step: 1.0 - (-1.0 / (rate.get() as f32 * GAIN_RAMP)).exp(),
+        }
+    }
+
+    /// Подтянуть громкость к заданной. На каждом кадре, и в тишине тоже: иначе первый
+    /// звук после смены громкости прозвучал бы на старой.
+    fn follow_gain(&mut self) {
+        let target = f32::from_bits(self.shared.gain.load(Relaxed));
+        if self.gain != target {
+            self.gain += (target - self.gain) * self.gain_step;
+            if (target - self.gain).abs() < 1e-4 {
+                self.gain = target;
+            }
         }
     }
 
@@ -472,6 +518,7 @@ impl Output {
     }
 
     fn next_frame(&mut self) {
+        self.follow_gain();
         let channels = usize::from(self.channels.get());
         // Свежий трек из интерфейса заменяет текущий.
         while let Ok(t) = self.tracks.pop() {
@@ -520,6 +567,12 @@ impl Output {
             if self.batch.len() >= TAP_BATCH && self.shared.ring.push(&self.batch, self.rate.get())
             {
                 self.batch.clear();
+            }
+        }
+        // Громкость — после отвода визуализатору: спектр не съёживается на тихом звуке.
+        if self.gain != 1.0 {
+            for s in &mut self.frame[..channels] {
+                *s *= self.gain;
             }
         }
     }
@@ -587,10 +640,7 @@ mod tests {
             let ctrl = Arc::new(Control::new(Start::default(), RATE, Cancel::default()));
             let (mut tracks_tx, tracks_rx) = rtrb::RingBuffer::new(4);
             let (trash_tx, _trash_rx) = rtrb::RingBuffer::new(8);
-            let shared = Arc::new(Shared {
-                analyze: AtomicBool::new(analyze),
-                ring: SampleRing::default(),
-            });
+            let shared = Arc::new(Shared::new(analyze));
             assert!(
                 tracks_tx
                     .push(Track {
@@ -620,6 +670,49 @@ mod tests {
         fn play(&mut self, n: usize) -> Vec<f32> {
             self.out.by_ref().take(n).collect()
         }
+
+        /// Задать множитель громкости, как это делает `Player::set_volume`.
+        fn set_gain(&self, gain: f32) {
+            self.out.shared.gain.store(gain.to_bits(), Relaxed);
+        }
+    }
+
+    #[test]
+    fn volume_scales_the_sound_but_not_the_spectrum() {
+        let mut rig = Rig::with(2, 100, 64, true);
+        rig.set_gain(0.25);
+        // Колбэк уже подтянулся: проверяем сам множитель, а не плавность.
+        rig.out.gain = 0.25;
+        rig.decode();
+        assert_eq!(rig.play(4), [0.25, 0.5, 0.75, 1.0]);
+        // Визуализатору — исходный звук: среднее каналов 1 и 2, затем 3 и 4.
+        assert_eq!(rig.out.batch, [1.5, 3.5]);
+    }
+
+    #[test]
+    fn volume_change_glides_without_a_jump() {
+        let mut rig = Rig::with(1, 200, 256, false);
+        rig.decode();
+        rig.set_gain(0.0);
+        let heard = rig.play(60);
+        // Семплы 1, 2, 3…: делим на них, чтобы увидеть сам множитель.
+        let gains: Vec<f32> = heard
+            .iter()
+            .enumerate()
+            .map(|(i, s)| s / (i + 1) as f32)
+            .collect();
+        assert!(gains[0] > 0.5, "первый кадр ещё почти на прежней громкости");
+        assert!(gains.windows(2).all(|w| w[1] <= w[0]), "только вниз");
+        assert_eq!(*gains.last().unwrap(), 0.0, "через несколько мс — тишина");
+    }
+
+    #[test]
+    fn volume_level_maps_to_a_cubic_gain() {
+        assert_eq!(gain_for(1.0), 1.0);
+        assert_eq!(gain_for(0.5), 0.125);
+        assert_eq!(gain_for(0.0), 0.0);
+        assert_eq!(gain_for(2.0), 1.0, "громче исходного не бывает");
+        assert_eq!(gain_for(-1.0), 0.0);
     }
 
     #[test]
@@ -711,6 +804,9 @@ mod tests {
         };
         rig.decode();
         pull(&mut rig, 1024);
+        // Смена громкости посреди трека: колбэк подтягивается к ней сам.
+        rig.set_gain(0.3);
+        pull(&mut rig, 256);
         rig.ctrl.paused.store(true, Relaxed);
         pull(&mut rig, 64);
         rig.ctrl.paused.store(false, Relaxed);
