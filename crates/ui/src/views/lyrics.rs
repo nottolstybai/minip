@@ -10,28 +10,30 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::*;
-use minip_core::controller::{Changes, Command, LyricsState};
+use minip_core::controller::{Changes, LyricsState};
 use minip_core::lyrics::Lyrics as Text;
 
 use crate::host::{Changed, Host};
-use crate::icons;
-use crate::look::{DIM, FONT, HEIGHT, LINE, Look, REST, TEXT, VIZ_GAP, WIDTH};
+use crate::look::{DIM, FONT, HEIGHT, LINE, Look, TEXT, VIZ_GAP, WIDTH};
 use crate::views::hero::{self, Hero};
 use crate::views::viz::{self, Frame, Second, Viz};
 
-/// Шапка: отступы, обложка, зазор до текста.
+/// Шапка: отступы, обложка и её скругление, зазор между обложкой и текстом, сердце.
 const PAD_X: f32 = 18.0;
 const PAD_TOP: f32 = 14.0;
 const COVER: f32 = 34.0;
+const CORNER: f32 = 4.0;
 const GAP: f32 = 10.0;
 const HEART: f32 = 15.0;
-const PIN: f32 = 14.0;
+/// Место справа в шапке под булавку закреплённого окна.
+const PIN_ROOM: f32 = hero::PIN_SIZE + 6.0;
 /// Область строк: от шапки до полосы визуализатора, с зазором над ней.
 const TOP: f32 = 60.0;
 const BOTTOM_GAP: f32 = 6.0;
 /// Высота области строк.
 const AREA: f32 = HEIGHT - LINE - VIZ_GAP - viz::BARE - BOTTOM_GAP - TOP;
-/// Строки: отступ от краёв, размер шрифта, межстрочный и зазор между строками.
+/// Строки: отступ от краёв, размер шрифта обычной и звучащей, межстрочный
+/// и зазор между строками.
 const SIDE: f32 = 22.0;
 const SIZE: f32 = 15.0;
 const SIZE_NOW: f32 = 18.0;
@@ -41,6 +43,8 @@ const SPACE: f32 = 3.0;
 const VERSE_GAP: f32 = 10.0;
 /// Сверху и снизу строки растворяются: на такой доле области.
 const FADE: f32 = 0.24;
+/// Строку прозрачнее этой не видно: её не собираем.
+const FAINT: f32 = 0.02;
 /// Переход к новой строке.
 const GLIDE: Duration = Duration::from_millis(350);
 /// Прозрачность строк: соседних со звучащей и остальных.
@@ -63,31 +67,11 @@ pub struct Lyrics {
     _subscriptions: [Subscription; 4],
 }
 
-/// Высоты строк одного текста.
+/// Текст и высоты его строк.
 struct Layout {
     text: Arc<Text>,
     /// Обычной строки и звучащей (она крупнее и может занять больше рядов).
     heights: Vec<(f32, f32)>,
-}
-
-impl Layout {
-    /// Верх строки `i`, если звучит строка `now`.
-    fn top(&self, i: usize, now: Option<usize>) -> f32 {
-        self.heights[..i]
-            .iter()
-            .enumerate()
-            .map(|(j, &(h, h_now))| if Some(j) == now { h_now } else { h })
-            .sum()
-    }
-
-    fn height(&self, i: usize, now: Option<usize>) -> f32 {
-        let (h, h_now) = self.heights[i];
-        if Some(i) == now { h_now } else { h }
-    }
-
-    fn total(&self, now: Option<usize>) -> f32 {
-        self.top(self.heights.len(), now)
-    }
 }
 
 /// Прокрутка: верх области строк стоит на этой высоте текста. Переход к новой
@@ -97,32 +81,6 @@ struct Scroll {
     from: f32,
     to: f32,
     since: Option<Instant>,
-}
-
-impl Scroll {
-    fn at(&self, now: Instant) -> f32 {
-        let Some(since) = self.since else {
-            return self.to;
-        };
-        let t = (now.saturating_duration_since(since).as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
-        let k = 1.0 - (1.0 - t).powi(3);
-        self.from + (self.to - self.from) * k
-    }
-
-    fn moving(&self, now: Instant) -> bool {
-        self.since
-            .is_some_and(|s| now.saturating_duration_since(s) < GLIDE)
-    }
-
-    fn go(&mut self, to: f32, glide: bool, now: Instant) {
-        if glide {
-            self.from = self.at(now);
-            self.since = Some(now);
-        } else {
-            self.since = None;
-        }
-        self.to = to;
-    }
 }
 
 impl Lyrics {
@@ -174,28 +132,25 @@ impl Lyrics {
         cx.notify();
     }
 
-    /// Кадр визуализатора: не пора ли к следующей строке и не едет ли текст.
+    /// Кадр визуализатора: навести прокрутку и перерисовать, если текст едет.
     fn frame(&mut self, cx: &mut Context<Self>) {
-        let Some(text) = self.layout.as_ref().map(|l| l.text.clone()) else {
+        if self.layout.is_none() {
             return;
-        };
+        }
         let now = Instant::now();
         let before = self.scroll.at(now);
-        let current = self.aim(text, now, cx);
-        if current != self.current
-            || self.scroll.moving(now)
-            || (self.scroll.at(now) - before).abs() >= 0.5
-        {
+        self.aim(now, cx);
+        if self.scroll.moving(now) || (self.scroll.at(now) - before).abs() >= 0.5 {
             cx.notify();
         }
     }
 
-    /// Куда прокрутить: к звучащей строке или по ходу трека. Возвращает звучащую.
-    fn aim(&mut self, text: Arc<Text>, now: Instant, cx: &App) -> Option<usize> {
-        let layout = self
-            .layout
-            .as_ref()
-            .filter(|l| Arc::ptr_eq(&l.text, &text))?;
+    /// Куда прокрутить: к звучащей строке или по ходу трека. Запоминает звучащую.
+    fn aim(&mut self, now: Instant, cx: &App) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let text = &layout.text;
         let ctl = self.host.read(cx).ctl();
         let position = ctl.position();
         let current = text.current(position);
@@ -227,94 +182,27 @@ impl Lyrics {
         }
         self.jump = false;
         self.current = current;
-        current
-    }
-
-    /// Высоты строк текста: сколько рядов займёт каждая при ширине области.
-    fn measure(text: Arc<Text>, window: &Window) -> Layout {
-        let width = px(WIDTH - 2.0 * SIDE);
-        let rows = |line: &str, size: f32, weight: FontWeight| -> usize {
-            let run = TextRun {
-                len: line.len(),
-                font: Font {
-                    weight,
-                    ..font(FONT)
-                },
-                color: Hsla::default(),
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            window
-                .text_system()
-                .shape_text(line.to_string().into(), px(size), &[run], Some(width), None)
-                .ok()
-                .and_then(|lines| lines.first().map(|l| l.wrap_boundaries().len() + 1))
-                .unwrap_or(1)
-        };
-        let synced = text.synced();
-        let heights = text
-            .lines
-            .iter()
-            .map(|l| {
-                if l.text.is_empty() && !synced {
-                    return (VERSE_GAP, VERSE_GAP);
-                }
-                let shown = shown(&l.text);
-                let h = rows(shown, SIZE, FontWeight::NORMAL) as f32 * SIZE * LEADING;
-                let h_now = rows(shown, SIZE_NOW, FontWeight::SEMIBOLD) as f32 * SIZE_NOW * LEADING;
-                (h + 2.0 * SPACE, h_now + 2.0 * SPACE)
-            })
-            .collect();
-        Layout { text, heights }
     }
 
     fn head(&self, cx: &App) -> Div {
         let c = self.host.read(cx).ctl();
         let accent = cx.global::<Look>().accent();
         let (title, artist) = hero::headline(c);
-        let time = hero::time_line(c);
-        let cover = match self.hero.read(cx).picture() {
-            Some(picture) => img(ImageSource::Render(picture))
-                .size(px(COVER))
-                .flex_none()
-                .rounded(px(4.))
-                .into_any_element(),
-            None => div()
-                .size(px(COVER))
-                .flex_none()
-                .rounded(px(4.))
-                .bg(REST)
-                .into_any_element(),
-        };
-        let heart = c.current().map(|t| {
-            let (data, color) = if c.is_liked(t) {
-                (icons::HEART, accent)
-            } else {
-                (icons::HEART_OUTLINE, DIM)
-            };
-            let host = self.host.clone();
-            div()
-                .flex_none()
-                .cursor_pointer()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    host.update(cx, |host, cx| host.command(Command::ToggleLike, cx));
-                })
-                .child(icons::icon(data, HEART).text_color(color))
-        });
-        let sub = match time {
+        let sub = match hero::time_line(c) {
             Some(time) => format!("{artist} · {time}"),
             None => artist.to_string(),
         };
+        let heart = c
+            .current()
+            .map(|t| hero::heart(&self.host, c.is_liked(t), HEART, accent));
         div()
             .flex()
             .items_center()
             .gap(px(GAP))
             .px(px(PAD_X))
             .pt(px(PAD_TOP))
-            // Булавке справа нужно место.
-            .pr(px(PAD_X + if self.pinned { PIN + 6.0 } else { 0.0 }))
-            .child(cover)
+            .pr(px(PAD_X + if self.pinned { PIN_ROOM } else { 0.0 }))
+            .child(hero::cover(self.hero.read(cx).picture(), COVER, CORNER))
             .child(
                 div()
                     .flex_1()
@@ -346,41 +234,21 @@ impl Lyrics {
             )
     }
 
-    /// Вместо строк — одна подпись посередине области.
-    fn note(text: &'static str) -> AnyElement {
-        div()
-            .absolute()
-            .top(px(TOP))
-            .left(px(PAD_X))
-            .right(px(PAD_X))
-            .h(px(AREA))
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.))
-            .text_color(DIM)
-            .child(text)
-            .into_any_element()
-    }
-
-    fn lines(
-        &mut self,
-        text: Arc<Text>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// Строки текста `text`. Разметка пересчитывается, только когда сменился текст.
+    fn lines(&mut self, text: &Arc<Text>, window: &Window, cx: &Context<Self>) -> AnyElement {
         if self
             .layout
             .as_ref()
-            .is_none_or(|l| !Arc::ptr_eq(&l.text, &text))
+            .is_none_or(|l| !Arc::ptr_eq(&l.text, text))
         {
-            self.layout = Some(Self::measure(text.clone(), window));
+            self.layout = Some(Layout::measure(text.clone(), window));
             self.current = None;
             self.nudge = 0.0;
             self.jump = true;
         }
         let now = Instant::now();
-        let current = self.aim(text.clone(), now, cx);
+        self.aim(now, cx);
+        let current = self.current;
         let layout = self.layout.as_ref().expect("разметка только что посчитана");
         let total = layout.total(current);
         // Колесом не дальше, чем пока на экране остаётся хоть немного текста.
@@ -410,7 +278,7 @@ impl Lyrics {
             let middle = top + h / 2.0;
             let fade = (middle.min(AREA - middle) / (FADE * AREA)).clamp(0.0, 1.0);
             let alpha = color.a * opacity * fade;
-            if alpha < 0.02 {
+            if alpha < FAINT {
                 continue;
             }
             let size = if is_now { SIZE_NOW } else { SIZE };
@@ -453,26 +321,18 @@ impl Lyrics {
     }
 }
 
-/// Как показать строку: у текста с отметками пустая — проигрыш.
-fn shown(text: &str) -> &str {
-    if text.is_empty() { "♪" } else { text }
-}
-
 impl Render for Lyrics {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let head = self.head(cx);
         let c = self.host.read(cx).ctl();
         let body = if c.current().is_none() {
-            Self::note("Ничего не играет")
+            note("Ничего не играет")
         } else {
             match c.lyrics() {
-                Some(LyricsState::Ready(text)) => {
-                    let text = text.clone();
-                    self.lines(text, window, cx)
-                }
-                Some(LyricsState::Missing) => Self::note("У этого трека нет текста"),
-                Some(LyricsState::Failed) => Self::note("Текст не загрузился"),
-                Some(LyricsState::Loading) | None => Self::note("Загружаю текст…"),
+                Some(LyricsState::Ready(text)) => self.lines(text, window, cx),
+                Some(LyricsState::Missing) => note("У этого трека нет текста"),
+                Some(LyricsState::Failed) => note("Текст не загрузился"),
+                Some(LyricsState::Loading) | None => note("Загружаю текст…"),
             }
         };
         let accent = cx.global::<Look>().accent();
@@ -481,12 +341,113 @@ impl Render for Lyrics {
             .size_full()
             .child(head)
             .child(body)
-            .children(self.pinned.then(|| {
-                icons::icon(icons::PIN, PIN)
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(14.))
-                    .text_color(accent)
-            }))
+            .children(self.pinned.then(|| hero::pin(accent)))
     }
+}
+
+impl Layout {
+    /// Высоты строк текста: сколько рядов займёт каждая при ширине области.
+    fn measure(text: Arc<Text>, window: &Window) -> Self {
+        let width = px(WIDTH - 2.0 * SIDE);
+        let rows = |line: &str, size: f32, weight: FontWeight| -> usize {
+            let run = TextRun {
+                len: line.len(),
+                font: Font {
+                    weight,
+                    ..font(FONT)
+                },
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_text(line.to_string().into(), px(size), &[run], Some(width), None)
+                .ok()
+                .and_then(|lines| lines.first().map(|l| l.wrap_boundaries().len() + 1))
+                .unwrap_or(1)
+        };
+        let synced = text.synced();
+        let heights = text
+            .lines
+            .iter()
+            .map(|l| {
+                if l.text.is_empty() && !synced {
+                    return (VERSE_GAP, VERSE_GAP);
+                }
+                let shown = shown(&l.text);
+                let h = rows(shown, SIZE, FontWeight::NORMAL) as f32 * SIZE * LEADING;
+                let h_now = rows(shown, SIZE_NOW, FontWeight::SEMIBOLD) as f32 * SIZE_NOW * LEADING;
+                (h + 2.0 * SPACE, h_now + 2.0 * SPACE)
+            })
+            .collect();
+        Self { text, heights }
+    }
+
+    /// Верх строки `i`, если звучит строка `now`.
+    fn top(&self, i: usize, now: Option<usize>) -> f32 {
+        self.heights[..i]
+            .iter()
+            .enumerate()
+            .map(|(j, &(h, h_now))| if Some(j) == now { h_now } else { h })
+            .sum()
+    }
+
+    fn height(&self, i: usize, now: Option<usize>) -> f32 {
+        let (h, h_now) = self.heights[i];
+        if Some(i) == now { h_now } else { h }
+    }
+
+    fn total(&self, now: Option<usize>) -> f32 {
+        self.top(self.heights.len(), now)
+    }
+}
+
+impl Scroll {
+    fn at(&self, now: Instant) -> f32 {
+        let Some(since) = self.since else {
+            return self.to;
+        };
+        let t = (now.saturating_duration_since(since).as_secs_f32() / GLIDE.as_secs_f32()).min(1.0);
+        let k = 1.0 - (1.0 - t).powi(3);
+        self.from + (self.to - self.from) * k
+    }
+
+    fn moving(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|s| now.saturating_duration_since(s) < GLIDE)
+    }
+
+    fn go(&mut self, to: f32, glide: bool, now: Instant) {
+        if glide {
+            self.from = self.at(now);
+            self.since = Some(now);
+        } else {
+            self.since = None;
+        }
+        self.to = to;
+    }
+}
+
+/// Как показать строку: у текста с отметками пустая — проигрыш.
+fn shown(text: &str) -> &str {
+    if text.is_empty() { "♪" } else { text }
+}
+
+/// Вместо строк — одна подпись посередине области.
+fn note(text: &'static str) -> AnyElement {
+    div()
+        .absolute()
+        .top(px(TOP))
+        .left(px(PAD_X))
+        .right(px(PAD_X))
+        .h(px(AREA))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(13.))
+        .text_color(DIM)
+        .child(text)
+        .into_any_element()
 }

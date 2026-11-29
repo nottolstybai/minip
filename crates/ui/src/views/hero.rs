@@ -1,5 +1,8 @@
 //! Шапка карточки: обложка, название, исполнители, источник и время, значок
-//! «Закреплено».
+//! «Закреплено». На старте вместо обложки — плитка «Моей волны», под шапкой — полка
+//! своего.
+//!
+//! Обложку, сердце и булавку так же рисует компактная шапка текста песни.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -22,11 +25,15 @@ pub const COVER: f32 = 76.0;
 pub const GAP: f32 = 14.0;
 /// Высота строки названия.
 pub const TITLE_HEIGHT: f32 = 24.0;
-/// Булавка «окно закреплено» и место, которое она занимает в строке названия.
-const PIN_SIZE: f32 = 14.0;
+/// Сторона булавки «окно закреплено».
+pub(super) const PIN_SIZE: f32 = 14.0;
 /// Сердце справа и место, которое оно отнимает у названия.
 const HEART: f32 = 22.0;
 pub const HEART_ROOM: f32 = HEART + GAP;
+/// Скругление обложки и плиток.
+const CORNER: f32 = 6.0;
+/// Непрозрачность акцента под значком на плитке без обложки.
+const TINT: f32 = 0.22;
 /// Полка на старте: сколько плиток, их сторона, зазор, значок без обложки и отступ
 /// от шапки.
 const SHELF_TILES: usize = 5;
@@ -54,6 +61,14 @@ pub struct Hero {
     /// Что не так с сочетанием «показать / скрыть окно»: без него окно не вернуть.
     hotkey_problem: Option<String>,
     _subscriptions: [Subscription; 3],
+}
+
+/// Строка под исполнителем: откуда играет, перемешано ли и где трек сейчас.
+struct Sub {
+    source: Option<String>,
+    /// Перемешано: значок вместо слова.
+    shuffled: bool,
+    time: String,
 }
 
 impl Hero {
@@ -94,7 +109,7 @@ impl Hero {
         // Время трека: своих часов нет, секунды отсчитывает визуализатор на своих
         // кадрах. Пока он не рисует (пауза, тишина), время и не меняется.
         let second = cx.subscribe(viz, |_, _, _: &Second, cx| cx.notify());
-        // Значок «Закреплено» красится акцентом обложки.
+        // Акцент обложки красит булавку, сердце и плитки.
         let look = cx.observe_global::<Look>(|_, cx| cx.notify());
         let mut this = Self {
             host,
@@ -151,8 +166,8 @@ impl Hero {
             }
         }
         for (kind, cover) in fresh {
-            if let Some(p) = picture(&cover) {
-                self.shelf.insert(kind, (cover, p));
+            if let Some(image) = to_image(&cover) {
+                self.shelf.insert(kind, (cover, image));
             }
         }
     }
@@ -172,183 +187,17 @@ impl Hero {
             // Иначе прежняя обложка так и останется в видеопамяти.
             cx.drop_image(old, Some(window));
         }
-        self.picture = cover.as_deref().and_then(picture);
+        self.picture = cover.as_deref().and_then(to_image);
         self.picture_of = cover;
     }
-}
 
-/// Картинка для gpui: ему нужны пиксели BGRA.
-fn picture(cover: &Cover) -> Option<Arc<RenderImage>> {
-    let mut bgra = cover.rgba.clone();
-    for px in bgra.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    let pixels = image::RgbaImage::from_raw(cover.width, cover.height, bgra)?;
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
-}
-
-impl Render for Hero {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.host.read(cx).ctl();
-        let (_, artist) = headline(c);
-        let sub = sub_line(c);
-        // Одно сообщение: ошибка плеера, иначе беда с сочетанием, иначе «без Плюса».
-        let note = notices::pick(
-            c.notice(),
-            self.hotkey_problem.as_deref(),
-            c.account().map(|a| a.has_plus),
-        );
-        let accent = cx.global::<Look>().accent();
-        let liked = c.current().is_some_and(|t| c.is_liked(t));
-        // Ничего не играет: волна наготове — вместо обложки её значок, под названием
-        // клавиша, которая её включит.
-        let idle = c.current().is_none() && !c.wave_starting();
-
-        let cover = match &self.picture {
-            _ if idle => div()
-                .size(px(IDLE_TILE))
-                .flex_none()
-                .rounded(px(6.))
-                .bg(Rgba { a: 0.22, ..accent })
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icons::icon(icons::WAVE, IDLE_TILE / 2.0).text_color(accent))
-                .into_any_element(),
-            Some(picture) => img(ImageSource::Render(picture.clone()))
-                .size(px(COVER))
-                .flex_none()
-                .rounded(px(6.))
-                .into_any_element(),
-            None => div()
-                .size(px(COVER))
-                .flex_none()
-                .rounded(px(6.))
-                .bg(REST)
-                .into_any_element(),
-        };
-        let meta = div()
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            // Место под название: его рисует отдельная часть карточки (`Title`),
-            // потому что длинное название движется, а шапку ради этого каждый кадр
-            // пересобирать незачем.
-            .pt(px(if idle { IDLE_TITLE_DROP } else { 0.0 }))
-            .child(div().h(px(TITLE_HEIGHT)))
-            .child(if idle {
-                div()
-                    .mt(px(6.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(12.))
-                    .text_color(DIM)
-                    .child(chip::key("Space"))
-                    .child("играть")
-            } else {
-                div()
-                    .text_size(px(13.))
-                    .text_color(DIM)
-                    .truncate()
-                    .child(artist)
-            })
-            .children(sub.map(|sub| {
-                let dot = if sub.source.is_some() || sub.shuffled {
-                    "· "
-                } else {
-                    ""
-                };
-                // Длинное название источника сокращается, время — никогда.
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .min_w(px(0.))
-                    .text_size(px(12.))
-                    .text_color(DIM)
-                    .children(sub.source.map(|s| div().min_w(px(0.)).truncate().child(s)))
-                    .children(
-                        sub.shuffled
-                            .then(|| icons::icon(icons::SHUFFLE, 12.).text_color(DIM)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(format!("{dot}{}", sub.time)),
-                    )
-            }))
-            .children(note.map(|note| {
-                div()
-                    .text_size(px(12.))
-                    .text_color(match note.tone {
-                        Tone::Error => ERROR,
-                        Tone::Hint => DIM,
-                    })
-                    .truncate()
-                    .child(note.text)
-            }));
-
-        let row = div()
-            .relative()
-            .w_full()
-            .px(px(PAD))
-            .pt(px(if idle { IDLE_TOP } else { PAD }))
-            .flex()
-            .items_start()
-            .gap(px(GAP))
-            .child(cover)
-            .child(meta)
-            // Сердце справа, по центру обложки: закрашенное — трек в «Мне нравится».
-            // Клик ставит или снимает лайк.
-            .children(c.current().is_some().then(|| {
-                let host = self.host.clone();
-                let (data, color) = if liked {
-                    (icons::HEART, accent)
-                } else {
-                    (icons::HEART_OUTLINE, DIM)
-                };
-                div()
-                    .flex_none()
-                    .mt(px((COVER - HEART) / 2.0))
-                    .cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        host.update(cx, |host, cx| host.command(Command::ToggleLike, cx));
-                    })
-                    .child(icons::icon(data, HEART).text_color(color))
-            }));
-        // Окно закреплено: булавка в углу.
-        let pin = self.pinned.then(|| {
-            icons::icon(icons::PIN, PIN_SIZE)
-                .absolute()
-                .top(px(12.))
-                .right(px(14.))
-                .text_color(accent)
-        });
-        // Ничего не играет: под волной — полка своего: «Мне нравится» и плейлисты.
-        let shelf = idle.then(|| self.shelf(c, accent));
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(row)
-            .children(shelf)
-            .children(pin)
-    }
-}
-
-impl Hero {
     /// Полка: «Мне нравится» и первые плейлисты, клик включает.
     fn shelf(&self, c: &Controller, accent: Rgba) -> Div {
         let liked = {
             let host = self.host.clone();
             tile(
                 div()
-                    .bg(Rgba { a: 0.22, ..accent })
+                    .bg(Rgba { a: TINT, ..accent })
                     .child(icons::icon(icons::HEART, SHELF_ICON).text_color(accent)),
                 "Мне нравится".into(),
                 move |cx| host.update(cx, |host, cx| host.command(Command::PlayLiked, cx)),
@@ -365,7 +214,7 @@ impl Hero {
                     Some((_, picture)) => div().child(
                         img(ImageSource::Render(picture.clone()))
                             .size(px(SHELF_TILE))
-                            .rounded(px(6.)),
+                            .rounded(px(CORNER)),
                     ),
                     None => div()
                         .bg(REST)
@@ -386,38 +235,83 @@ impl Hero {
     }
 }
 
-/// Плитка полки: квадрат (обложка или значок) и подпись под ним.
-fn tile(face: Div, title: SharedString, play: impl Fn(&mut App) + 'static) -> Div {
-    div()
-        .w(px(SHELF_TILE))
-        .flex_none()
-        .flex()
-        .flex_col()
-        .gap(px(5.))
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| play(cx))
-        .child(
-            face.size(px(SHELF_TILE))
-                .rounded(px(6.))
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center(),
-        )
-        // Подпись может зайти в зазор до соседней плитки: так «Мне нравится» влезает.
-        .child(
-            div()
-                .w(px(SHELF_TILE + SHELF_GAP - 4.0))
-                .text_size(px(11.))
-                .text_color(DIM)
-                .truncate()
-                .child(title),
-        )
-}
+impl Render for Hero {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = self.host.read(cx).ctl();
+        let (_, artist) = headline(c);
+        // Одно сообщение: ошибка плеера, иначе беда с сочетанием, иначе «без Плюса».
+        let note = notices::pick(
+            c.notice(),
+            self.hotkey_problem.as_deref(),
+            c.account().map(|a| a.has_plus),
+        );
+        let accent = cx.global::<Look>().accent();
+        // Ничего не играет: волна наготове — вместо обложки её значок, под названием
+        // клавиша, которая её включит.
+        let idle = c.current().is_none() && !c.wave_starting();
 
-fn clock(ms: u64) -> String {
-    let s = ms / 1000;
-    format!("{}:{:02}", s / 60, s % 60)
+        let art = if idle {
+            wave_tile(accent)
+        } else {
+            cover(self.picture.clone(), COVER, CORNER)
+        };
+        let meta = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            // Место под название: его рисует отдельная часть карточки (`Title`),
+            // потому что длинное название движется, а шапку ради этого каждый кадр
+            // пересобирать незачем.
+            .pt(px(if idle { IDLE_TITLE_DROP } else { 0.0 }))
+            .child(div().h(px(TITLE_HEIGHT)))
+            .child(if idle {
+                play_hint()
+            } else {
+                div()
+                    .text_size(px(13.))
+                    .text_color(DIM)
+                    .truncate()
+                    .child(artist)
+            })
+            .children(sub_line(c).map(sub_row))
+            .children(note.map(|note| {
+                div()
+                    .text_size(px(12.))
+                    .text_color(match note.tone {
+                        Tone::Error => ERROR,
+                        Tone::Hint => DIM,
+                    })
+                    .truncate()
+                    .child(note.text)
+            }));
+
+        let row = div()
+            .relative()
+            .w_full()
+            .px(px(PAD))
+            .pt(px(if idle { IDLE_TOP } else { PAD }))
+            .flex()
+            .items_start()
+            .gap(px(GAP))
+            .child(art)
+            .child(meta)
+            // Сердце справа, по центру обложки.
+            .children(c.current().map(|t| {
+                heart(&self.host, c.is_liked(t), HEART, accent).mt(px((COVER - HEART) / 2.0))
+            }));
+        // Ничего не играет: под волной — полка своего: «Мне нравится» и плейлисты.
+        let shelf = idle.then(|| self.shelf(c, accent));
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(row)
+            .children(shelf)
+            .children(self.pinned.then(|| pin(accent)))
+    }
 }
 
 /// Название и подпись: трек, вход или приглашение начать.
@@ -450,15 +344,157 @@ pub fn headline(c: &Controller) -> (SharedString, SharedString) {
     }
 }
 
-/// Строка под исполнителем: откуда играет, перемешано ли и где трек сейчас.
-struct Sub {
-    source: Option<String>,
-    /// Перемешано: значок вместо слова.
-    shuffled: bool,
-    time: String,
+/// Где трек сейчас: «0:42 / 3:29», пока грузится — «Загрузка…». None — трека нет.
+pub fn time_line(c: &Controller) -> Option<String> {
+    let track = c.current()?;
+    Some(match c.playback() {
+        Playback::Loading => "Загрузка…".into(),
+        _ => format!(
+            "{} / {}",
+            clock(c.position().as_millis() as u64),
+            clock(track.duration_ms)
+        ),
+    })
 }
 
-/// «Моя волна · 0:42 / 3:29». Пауза видна и так: визуализатор застывает и тускнеет.
+/// Обложка со стороной `side`; пока её нет — серый квадрат.
+pub(super) fn cover(picture: Option<Arc<RenderImage>>, side: f32, corner: f32) -> AnyElement {
+    match picture {
+        Some(picture) => img(ImageSource::Render(picture))
+            .size(px(side))
+            .flex_none()
+            .rounded(px(corner))
+            .into_any_element(),
+        None => div()
+            .size(px(side))
+            .flex_none()
+            .rounded(px(corner))
+            .bg(REST)
+            .into_any_element(),
+    }
+}
+
+/// Сердце: закрашенное — трек в «Мне нравится». Клик ставит или снимает лайк.
+pub(super) fn heart(host: &Entity<Host>, liked: bool, size: f32, accent: Rgba) -> Div {
+    let (data, color) = if liked {
+        (icons::HEART, accent)
+    } else {
+        (icons::HEART_OUTLINE, DIM)
+    };
+    let host = host.clone();
+    div()
+        .flex_none()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            host.update(cx, |host, cx| host.command(Command::ToggleLike, cx));
+        })
+        .child(icons::icon(data, size).text_color(color))
+}
+
+/// Булавка в правом верхнем углу: окно закреплено.
+pub(super) fn pin(accent: Rgba) -> Svg {
+    icons::icon(icons::PIN, PIN_SIZE)
+        .absolute()
+        .top(px(12.))
+        .right(px(14.))
+        .text_color(accent)
+}
+
+/// Плитка «Моей волны» на месте обложки, пока ничего не играет.
+fn wave_tile(accent: Rgba) -> AnyElement {
+    div()
+        .size(px(IDLE_TILE))
+        .flex_none()
+        .rounded(px(CORNER))
+        .bg(Rgba { a: TINT, ..accent })
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icons::icon(icons::WAVE, IDLE_TILE / 2.0).text_color(accent))
+        .into_any_element()
+}
+
+/// Под названием на старте: какой клавишей включить волну.
+fn play_hint() -> Div {
+    div()
+        .mt(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(DIM)
+        .child(chip::key("Space"))
+        .child("играть")
+}
+
+/// «Моя волна · 0:42 / 3:29». Длинное название источника сокращается, время — никогда.
+fn sub_row(sub: Sub) -> Div {
+    let dot = if sub.source.is_some() || sub.shuffled {
+        "· "
+    } else {
+        ""
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .min_w(px(0.))
+        .text_size(px(12.))
+        .text_color(DIM)
+        .children(sub.source.map(|s| div().min_w(px(0.)).truncate().child(s)))
+        .children(
+            sub.shuffled
+                .then(|| icons::icon(icons::SHUFFLE, 12.).text_color(DIM)),
+        )
+        .child(
+            div()
+                .flex_none()
+                .whitespace_nowrap()
+                .child(format!("{dot}{}", sub.time)),
+        )
+}
+
+/// Плитка полки: квадрат (обложка или значок) и подпись под ним.
+fn tile(face: Div, title: SharedString, play: impl Fn(&mut App) + 'static) -> Div {
+    div()
+        .w(px(SHELF_TILE))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| play(cx))
+        .child(
+            face.size(px(SHELF_TILE))
+                .rounded(px(CORNER))
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center(),
+        )
+        // Подпись может зайти в зазор до соседней плитки: так «Мне нравится» влезает.
+        .child(
+            div()
+                .w(px(SHELF_TILE + SHELF_GAP - 4.0))
+                .text_size(px(11.))
+                .text_color(DIM)
+                .truncate()
+                .child(title),
+        )
+}
+
+/// Картинка для gpui: ему нужны пиксели BGRA.
+fn to_image(cover: &Cover) -> Option<Arc<RenderImage>> {
+    let mut bgra = cover.rgba.clone();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let pixels = image::RgbaImage::from_raw(cover.width, cover.height, bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+}
+
+/// Строка под исполнителем; трека нет — None. Паузы в ней нет: визуализатор и так
+/// застывает и тускнеет.
 fn sub_line(c: &Controller) -> Option<Sub> {
     let time = time_line(c)?;
     let source = c.queue().source().map(|s| match s {
@@ -474,15 +510,8 @@ fn sub_line(c: &Controller) -> Option<Sub> {
     })
 }
 
-/// Где трек сейчас: «0:42 / 3:29», пока грузится — «Загрузка…». None — трека нет.
-pub fn time_line(c: &Controller) -> Option<String> {
-    let track = c.current()?;
-    Some(match c.playback() {
-        Playback::Loading => "Загрузка…".into(),
-        _ => format!(
-            "{} / {}",
-            clock(c.position().as_millis() as u64),
-            clock(track.duration_ms)
-        ),
-    })
+/// Минуты и секунды: «3:29».
+fn clock(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
 }
