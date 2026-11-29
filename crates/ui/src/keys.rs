@@ -18,6 +18,8 @@ actions!(
         ToggleShuffle,
         TogglePin,
         Back,
+        SelectNext,
+        SelectPrev,
         Nothing,
     ]
 );
@@ -41,6 +43,9 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("alt-shift-left", SeekBack, Some(INPUT)),
         KeyBinding::new("space", PlayPause, Some(INPUT)),
         KeyBinding::new("escape", Back, Some(INPUT)),
+        // Стрелки ходят по списку, а не по строке ввода: она однострочная.
+        KeyBinding::new("down", SelectNext, Some(INPUT)),
+        KeyBinding::new("up", SelectPrev, Some(INPUT)),
         // Эффект пока один: Tab ничего не делает, но и отступ в строку не ставит.
         KeyBinding::new("tab", Nothing, Some(INPUT)),
         KeyBinding::new("shift-tab", Nothing, Some(INPUT)),

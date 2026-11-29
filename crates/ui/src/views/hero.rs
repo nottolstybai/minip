@@ -49,7 +49,6 @@ impl Hero {
             | Changes::PLAYBACK
             | Changes::QUEUE
             | Changes::WAVE
-            | Changes::SEARCH
             | Changes::COVER
             | Changes::NOTICE
             | Changes::SHUFFLE;
@@ -121,9 +120,7 @@ impl Render for Hero {
         let c = self.host.read(cx).ctl();
         let (_, artist) = headline(c);
         let sub = sub_line(c);
-        let note = notice(c)
-            .map(|n| (SharedString::from(n), ERROR))
-            .or_else(|| search_line(c).map(|s| (s.into(), DIM)));
+        let note = notice(c);
         let accent = cx.global::<Look>().accent();
 
         let cover = match &self.picture {
@@ -163,10 +160,10 @@ impl Render for Hero {
                     .truncate()
                     .child(sub)
             }))
-            .children(note.map(|(text, color)| {
+            .children(note.map(|text| {
                 div()
                     .text_size(px(12.))
-                    .text_color(color)
+                    .text_color(ERROR)
                     .truncate()
                     .child(text)
             }));
@@ -268,23 +265,5 @@ fn notice(c: &Controller) -> Option<&'static str> {
         Notice::Failed(ErrorKind::Network) => "Нет связи",
         Notice::Failed(ErrorKind::Server) => "Сервер не ответил",
         Notice::Failed(_) => "Не получилось",
-    })
-}
-
-/// Временная замена списку результатов: сколько нашлось и что сыграет Enter.
-fn search_line(c: &Controller) -> Option<String> {
-    let search = c.search();
-    if search.query.is_empty() {
-        return None;
-    }
-    Some(match search.results.first() {
-        _ if search.searching => "Ищу…".to_string(),
-        None => "Ничего не нашлось".to_string(),
-        Some(t) => format!(
-            "Найдено {} · Enter — {} — {}",
-            search.results.len(),
-            t.artists_short(2),
-            t.title
-        ),
     })
 }

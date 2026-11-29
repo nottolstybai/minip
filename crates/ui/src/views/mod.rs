@@ -4,6 +4,7 @@
 pub mod chip;
 pub mod hero;
 pub mod line;
+pub mod list;
 pub mod title;
 pub mod toast;
 pub mod viz;
