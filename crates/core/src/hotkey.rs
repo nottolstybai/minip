@@ -210,21 +210,49 @@ fn from_press_on(mods: Mods, code: &str, mac: bool) -> Option<String> {
     parse(&spec).is_ok().then_some(spec)
 }
 
+/// Подписи модификаторов Ctrl, Alt, Shift и Win в том порядке, в каком их пишут
+/// (на Mac — ⌃⌥⇧⌘).
+pub const MODIFIERS: [&str; 4] = modifiers_on(cfg!(target_os = "macos"));
+
+const fn modifiers_on(mac: bool) -> [&'static str; 4] {
+    if mac {
+        ["⌃", "⌥", "⇧", "⌘"]
+    } else {
+        ["Ctrl", "Alt", "Shift", "Win"]
+    }
+}
+
+/// Чего не хватает нажатию, из которого [`from_press`] не сделал сочетание.
+pub const NEEDS_MODIFIER: &str = if cfg!(target_os = "macos") {
+    "Нужна клавиша вместе с ⌘ или ⌃"
+} else {
+    "Нужна клавиша вместе с Ctrl, Alt или Win"
+};
+
 /// Сочетание по-человечески: `super+KeyY` → «Win+Y» (на Mac «⌘Y»).
 pub fn display(spec: &str) -> String {
     display_on(spec, cfg!(target_os = "macos"))
 }
 
+/// Клавиши сочетания по-человечески: `super+KeyY` → ["Win", "Y"] (на Mac ["⌘", "Y"]).
+pub fn keys(spec: &str) -> Vec<String> {
+    keys_on(spec, cfg!(target_os = "macos"))
+}
+
 fn display_on(spec: &str, mac: bool) -> String {
-    let parts: Vec<String> = spec
-        .split('+')
+    keys_on(spec, mac).join(if mac { "" } else { "+" })
+}
+
+fn keys_on(spec: &str, mac: bool) -> Vec<String> {
+    let [ctrl, alt, shift, logo] = modifiers_on(mac);
+    spec.split('+')
         .map(|p| {
             let p = p.trim();
             match p.to_ascii_lowercase().as_str() {
-                "super" | "cmd" | "command" | "meta" => (if mac { "⌘" } else { "Win" }).into(),
-                "control" | "ctrl" => (if mac { "⌃" } else { "Ctrl" }).into(),
-                "alt" | "option" => (if mac { "⌥" } else { "Alt" }).into(),
-                "shift" => (if mac { "⇧" } else { "Shift" }).into(),
+                "super" | "cmd" | "command" | "meta" => logo.into(),
+                "control" | "ctrl" => ctrl.into(),
+                "alt" | "option" => alt.into(),
+                "shift" => shift.into(),
                 "arrowleft" => "←".into(),
                 "arrowright" => "→".into(),
                 "arrowup" => "↑".into(),
@@ -235,8 +263,7 @@ fn display_on(spec: &str, mac: bool) -> String {
                     .to_string(),
             }
         })
-        .collect();
-    parts.join(if mac { "" } else { "+" })
+        .collect()
 }
 
 #[cfg(test)]
@@ -292,5 +319,7 @@ mod tests {
         assert_eq!(display_on("super+KeyY", false), "Win+Y");
         assert_eq!(display_on("super+KeyY", true), "⌘Y");
         assert_eq!(display_on("control+ArrowRight", false), "Ctrl+→");
+        // Чипы — по клавишам, а не по строке: на Mac в ней нет «+».
+        assert_eq!(keys_on("super+KeyY", true), ["⌘", "Y"]);
     }
 }

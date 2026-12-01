@@ -138,7 +138,7 @@ pub enum Recorded {
     Cancel,
     /// Backspace или Delete на «показать / скрыть окно»: его убрать нельзя.
     CannotClear,
-    /// Клавиша без Ctrl, Alt, Shift или Win.
+    /// Без модификатора такое сочетание отняло бы у всех программ обычный ввод.
     NeedsModifier,
     /// Сочетание уже занято другим действием плеера.
     Taken(Action),
@@ -174,7 +174,7 @@ pub fn record(action: Action, keystroke: &Keystroke, settings: &Settings) -> Rec
 pub fn problem(recorded: &Recorded) -> Option<String> {
     match recorded {
         Recorded::CannotClear => Some("Это сочетание нельзя убрать".into()),
-        Recorded::NeedsModifier => Some("Нужна клавиша вместе с Ctrl, Alt, Shift или Win".into()),
+        Recorded::NeedsModifier => Some(hotkey::NEEDS_MODIFIER.into()),
         Recorded::Taken(a) => Some(format!("Уже назначено: {}", a.label())),
         Recorded::Set(_) | Recorded::Clear | Recorded::Cancel => None,
     }
@@ -347,7 +347,7 @@ mod tests {
         );
         assert_eq!(
             problem(&Recorded::NeedsModifier).as_deref(),
-            Some("Нужна клавиша вместе с Ctrl, Alt, Shift или Win")
+            Some(hotkey::NEEDS_MODIFIER)
         );
         assert_eq!(
             problem(&Recorded::Taken(Action::Next)).as_deref(),

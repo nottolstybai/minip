@@ -1,6 +1,6 @@
 //! Иконка приложения. Один рисунок для трея, окна и файла .exe: файлы значков
 //! (`crates/ui/assets/icon.ico`, `icon.icns`, `docs/icon.png`) пишет из него пример
-//! `make-icon`.
+//! `make-icon`. В строке меню macOS — его шаблон: одни точки.
 //!
 //! «Матрица»: тёмный скруглённый квадрат, на нём столбики из янтарных точек
 //! разной высоты, над ними — погасшие точки. Это эквалайзер карточки.
@@ -23,11 +23,38 @@ const DOT_MIN_PX: f32 = 1.1;
 const UNLIT: f32 = 0.22;
 /// Сглаживание: каждый пиксель — среднее 4×4 точек.
 const SS: u32 = 4;
+/// Шаблон — середина иконки шириной в эту долю её стороны: без квадрата точки
+/// занимают почти весь значок.
+const TEMPLATE_VIEW: f32 = 0.64;
 
 /// Иконка `size`×`size` в RGBA.
 pub fn icon(size: u32) -> Vec<u8> {
+    let dot = DOT.max(DOT_MIN_PX / size as f32);
+    render(size, |px, py| {
+        if !in_square(px, py) {
+            return (DARK, 0.0);
+        }
+        let k = glow(px, py, dot);
+        (
+            std::array::from_fn(|c| DARK[c] + (AMBER[c] - DARK[c]) * k),
+            1.0,
+        )
+    })
+}
+
+/// Значок для строки меню macOS: те же точки, чёрные на прозрачном, без квадрата.
+/// Система берёт от него только непрозрачность и красит под светлую или тёмную
+/// строку меню.
+pub fn template(size: u32) -> Vec<u8> {
+    let dot = DOT.max(DOT_MIN_PX * TEMPLATE_VIEW / size as f32);
+    let at = |p: f32| 0.5 + (p - 0.5) * TEMPLATE_VIEW;
+    render(size, |px, py| ([0.0; 3], glow(at(px), at(py), dot)))
+}
+
+/// Картинка `size`×`size` в RGBA. `paint` даёт цвет и непрозрачность точки
+/// (координаты в долях стороны).
+fn render(size: u32, paint: impl Fn(f32, f32) -> ([f32; 3], f32)) -> Vec<u8> {
     let s = size as f32;
-    let dot = DOT.max(DOT_MIN_PX / s);
     let mut rgba = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
         for x in 0..size {
@@ -35,16 +62,12 @@ pub fn icon(size: u32) -> Vec<u8> {
             let mut color = [0.0f32; 3];
             for sy in 0..SS {
                 for sx in 0..SS {
-                    // Точка в долях стороны.
                     let px = (x as f32 + (sx as f32 + 0.5) / SS as f32) / s;
                     let py = (y as f32 + (sy as f32 + 0.5) / SS as f32) / s;
-                    if !in_square(px, py) {
-                        continue;
-                    }
-                    cover += 1.0;
-                    let k = glow(px, py, dot);
-                    for c in 0..3 {
-                        color[c] += DARK[c] + (AMBER[c] - DARK[c]) * k;
+                    let (c, a) = paint(px, py);
+                    cover += a;
+                    for i in 0..3 {
+                        color[i] += c[i] * a;
                     }
                 }
             }
@@ -105,6 +128,20 @@ mod tests {
         assert_eq!(&lit[..3], &[0xf2, 0xc1, 0x4e]);
         let unlit = at(&img, size, 34, 38);
         assert!(unlit[0] > 0x1f && unlit[0] < 0x60, "погасшая: {unlit:?}");
+    }
+
+    #[test]
+    fn the_menu_bar_template_is_dots_alone() {
+        let size = 36;
+        let img = template(size);
+        // Квадрата нет: вокруг точек прозрачно.
+        assert_eq!(at(&img, size, 0, 0)[3], 0);
+        assert_eq!(at(&img, size, 18, 35)[3], 0);
+        // От шаблона система берёт только непрозрачность: горящая точка — сплошная,
+        // погасшая — бледная.
+        assert!(at(&img, size, 5, 30)[3] > 200);
+        let unlit = at(&img, size, 5, 7)[3];
+        assert!((30..90).contains(&unlit), "погасшая: {unlit}");
     }
 
     #[test]

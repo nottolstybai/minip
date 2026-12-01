@@ -10,7 +10,7 @@
 
 | | |
 |---|---|
-| Show / hide | <kbd>Win</kbd>+<kbd>Y</kbd> or the tray icon |
+| Show / hide | <kbd>Win</kbd>+<kbd>Y</kbd> or the tray (menu bar) icon |
 | Search | start typing, <kbd>↑</kbd> <kbd>↓</kbd> to pick, <kbd>Enter</kbd> to play |
 | Your music | <kbd>↓</kbd> in the empty line: My Wave, liked tracks, playlists |
 | Play / pause | <kbd>Space</kbd> or the media keys |
@@ -23,10 +23,12 @@
 | All commands | <kbd>Ctrl</kbd>+<kbd>K</kbd>; pick one to set your own shortcut |
 | Global hotkeys | <kbd>Ctrl</kbd>+<kbd>,</kbd> |
 
+On a Mac press <kbd>⌘</kbd> wherever the table says Win, Ctrl or Alt: <kbd>⌘</kbd><kbd>Y</kbd>, <kbd>⌘</kbd><kbd>→</kbd>, <kbd>⌘</kbd><kbd>L</kbd>, <kbd>⌘</kbd><kbd>K</kbd>. <kbd>⌘</kbd><kbd>Q</kbd> quits.
+
 ## Install
 
 Download `minip.exe` from the [latest release](../../releases/latest), run it and enter the code it shows at [ya.ru/device](https://ya.ru/device). To build and install it yourself: `scripts\install-windows.ps1`.
 
-The macOS version is on hold while the new interface is Windows-only.
+On a Mac (Apple Silicon) download `minip-macos-arm64.zip`, unzip it and move `minip.app` to Applications. The app is not notarized, so the first launch needs System Settings → Privacy & Security → Open Anyway. To build and install it yourself: `scripts/macos-app.sh --install`.
 
 Unofficial client. Needs a Yandex account; full tracks need Plus.

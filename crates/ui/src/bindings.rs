@@ -1,13 +1,14 @@
 //! Сочетания клавиш карточки: какое нажатие какую команду запускает.
 //!
-//! По умолчанию — раскладка из брифа. Любое можно переназначить в палитре (Ctrl+K,
-//! Enter на строке команды); свои хранятся в настройках (`Settings::keys`). Работают
-//! они, только пока карточка в фокусе, — в отличие от глобальных сочетаний
-//! (`hotkeys.rs`), которые ловит система.
+//! По умолчанию — раскладка из брифа, на Mac — своя (`MAC`). Любое можно
+//! переназначить в палитре (Ctrl+K, Enter на строке команды); свои хранятся
+//! в настройках (`Settings::keys`). Работают они, только пока карточка в фокусе, —
+//! в отличие от глобальных сочетаний (`hotkeys.rs`), которые ловит система.
 
 use std::collections::BTreeMap;
 
 use gpui_kit::Keystroke;
+use minip_core::hotkey;
 use minip_core::visual::EffectKind;
 
 use crate::commands::{self, Cmd};
@@ -19,9 +20,17 @@ pub struct Combo {
     pub ctrl: bool,
     pub alt: bool,
     pub shift: bool,
+    /// Win, на Mac — ⌘.
     pub win: bool,
     pub key: String,
 }
+
+/// Как Win (⌘) записан в настройках.
+const WIN: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "win"
+};
 
 impl Combo {
     pub fn from_keystroke(k: &Keystroke) -> Self {
@@ -50,7 +59,7 @@ impl Combo {
                 "ctrl" => combo.ctrl = true,
                 "alt" => combo.alt = true,
                 "shift" => combo.shift = true,
-                "win" => combo.win = true,
+                "win" | "cmd" => combo.win = true,
                 _ => return None,
             }
         }
@@ -70,20 +79,21 @@ impl Combo {
             words.push("shift");
         }
         if self.win {
-            words.push("win");
+            words.push(WIN);
         }
         words.push(&self.key);
         words.join(" ")
     }
 
-    /// Клавиши для чипов в палитре: ["Ctrl", "Alt", "L"].
+    /// Клавиши для чипов в палитре: ["Ctrl", "Alt", "L"], на Mac ["⌃", "⌥", "L"].
     pub fn chips(&self) -> Vec<String> {
+        let [ctrl, alt, shift, win] = hotkey::MODIFIERS;
         let mut chips = Vec::with_capacity(5);
         for (on, name) in [
-            (self.ctrl, "Ctrl"),
-            (self.alt, "Alt"),
-            (self.shift, "Shift"),
-            (self.win, "Win"),
+            (self.ctrl, ctrl),
+            (self.alt, alt),
+            (self.shift, shift),
+            (self.win, win),
         ] {
             if on {
                 chips.push(name.to_string());
@@ -93,7 +103,7 @@ impl Combo {
         chips
     }
 
-    /// Есть Ctrl, Alt или Win: такое нажатие не печатает в строку ввода.
+    /// Есть Ctrl, Alt или Win (⌃, ⌥ или ⌘).
     pub fn has_modifier(&self) -> bool {
         self.ctrl || self.alt || self.win
     }
@@ -161,21 +171,113 @@ pub fn id(cmd: Cmd) -> &'static str {
     }
 }
 
-/// Раскладка по умолчанию — из брифа.
-const DEFAULTS: [(Cmd, &str); 12] = [
-    (Cmd::Toggle, "space"),
-    (Cmd::Next, "alt right"),
-    (Cmd::Prev, "alt left"),
-    (Cmd::SeekForward, "alt shift right"),
-    (Cmd::SeekBack, "alt shift left"),
-    (Cmd::Shuffle, "ctrl s"),
-    (Cmd::VolumeUp, "alt up"),
-    (Cmd::VolumeDown, "alt down"),
-    (Cmd::Like, "ctrl l"),
-    (Cmd::Dislike, "ctrl d"),
-    (Cmd::Pin, "ctrl p"),
-    (Cmd::Lyrics, "ctrl t"),
-];
+/// Сочетания по умолчанию и занятые строкой ввода — у каждой системы свои.
+#[derive(Debug)]
+struct Layout {
+    defaults: &'static [(Cmd, &'static str)],
+    /// Заняты палитрой и правкой текста в строке ввода.
+    reserved: &'static [&'static str],
+    /// ⌥ с буквой или знаком печатает символ (macOS): такое нажатие — ввод, а не сочетание.
+    alt_types: bool,
+}
+
+/// Раскладка из брифа.
+const WINDOWS: Layout = Layout {
+    defaults: &[
+        (Cmd::Toggle, "space"),
+        (Cmd::Next, "alt right"),
+        (Cmd::Prev, "alt left"),
+        (Cmd::SeekForward, "alt shift right"),
+        (Cmd::SeekBack, "alt shift left"),
+        (Cmd::Shuffle, "ctrl s"),
+        (Cmd::VolumeUp, "alt up"),
+        (Cmd::VolumeDown, "alt down"),
+        (Cmd::Like, "ctrl l"),
+        (Cmd::Dislike, "ctrl d"),
+        (Cmd::Pin, "ctrl p"),
+        (Cmd::Lyrics, "ctrl t"),
+    ],
+    reserved: &[
+        "ctrl k",
+        "ctrl ,",
+        "ctrl a",
+        "ctrl c",
+        "ctrl v",
+        "ctrl x",
+        "ctrl z",
+        "ctrl y",
+        "ctrl left",
+        "ctrl right",
+        "ctrl backspace",
+        "ctrl delete",
+        "ctrl home",
+        "ctrl end",
+    ],
+    alt_types: false,
+};
+
+/// ⌘ вместо Ctrl; треки, громкость и перемотка — как в Музыке, а ⌥ со стрелками
+/// остаётся строке ввода: по словам. ⌘Q — выход: меню у плеера нет.
+const MAC: Layout = Layout {
+    defaults: &[
+        (Cmd::Toggle, "space"),
+        (Cmd::Next, "cmd right"),
+        (Cmd::Prev, "cmd left"),
+        (Cmd::SeekForward, "cmd shift right"),
+        (Cmd::SeekBack, "cmd shift left"),
+        (Cmd::Shuffle, "cmd s"),
+        (Cmd::VolumeUp, "cmd up"),
+        (Cmd::VolumeDown, "cmd down"),
+        (Cmd::Like, "cmd l"),
+        (Cmd::Dislike, "cmd d"),
+        (Cmd::Pin, "cmd p"),
+        (Cmd::Lyrics, "cmd t"),
+        (Cmd::Quit, "cmd q"),
+    ],
+    reserved: &[
+        "cmd k",
+        "cmd ,",
+        "cmd a",
+        "cmd c",
+        "cmd v",
+        "cmd x",
+        "cmd z",
+        "cmd shift z",
+        "alt left",
+        "alt right",
+        "alt backspace",
+        "alt delete",
+        "cmd backspace",
+        "cmd delete",
+        "ctrl a",
+        "ctrl e",
+    ],
+    alt_types: true,
+};
+
+const LAYOUT: &Layout = if cfg!(target_os = "macos") {
+    &MAC
+} else {
+    &WINDOWS
+};
+
+impl Layout {
+    /// Нажатие не печатает в строку ввода.
+    fn modifies(&self, combo: &Combo) -> bool {
+        let typed = self.alt_types
+            && combo.alt
+            && !combo.ctrl
+            && !combo.win
+            && combo.key.chars().count() == 1;
+        combo.has_modifier() && !typed
+    }
+
+    fn reserves(&self, combo: &Combo) -> bool {
+        self.reserved
+            .iter()
+            .any(|text| Combo::parse(text).as_ref() == Some(combo))
+    }
+}
 
 /// Клавиши, на которых держится сама карточка: их не переназначить. Срабатывают они
 /// не через эту таблицу, а привязками в `keys.rs`.
@@ -189,30 +291,12 @@ pub fn fixed(cmd: Cmd) -> Option<&'static str> {
     }
 }
 
-/// Заняты палитрой и правкой текста в строке ввода.
-const RESERVED: [&str; 14] = [
-    "ctrl k",
-    "ctrl ,",
-    "ctrl a",
-    "ctrl c",
-    "ctrl v",
-    "ctrl x",
-    "ctrl z",
-    "ctrl y",
-    "ctrl left",
-    "ctrl right",
-    "ctrl backspace",
-    "ctrl delete",
-    "ctrl home",
-    "ctrl end",
-];
-
 /// Почему сочетание не назначить.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Problem {
     /// Клавиша самой карточки (↓, Esc, Tab).
     Fixed,
-    /// Без Ctrl, Alt или Win клавиша печатала бы в строку ввода.
+    /// Без модификатора клавиша печатала бы в строку ввода.
     NeedsModifier,
     /// Занято палитрой или правкой текста.
     Reserved,
@@ -225,7 +309,7 @@ impl Problem {
     pub fn text(&self) -> String {
         match self {
             Problem::Fixed => "Эту клавишу не переназначить".into(),
-            Problem::NeedsModifier => "Нужна клавиша вместе с Ctrl, Alt или Win".into(),
+            Problem::NeedsModifier => hotkey::NEEDS_MODIFIER.into(),
             Problem::Reserved => "Это сочетание занято палитрой или строкой ввода".into(),
             Problem::Taken(cmd) => format!("Уже назначено: {}", name(*cmd)),
         }
@@ -245,17 +329,23 @@ fn name(cmd: Cmd) -> &'static str {
 pub struct Bindings {
     /// Без неизменяемых (`fixed`): у них свои привязки gpui.
     map: Vec<(Cmd, Combo)>,
+    layout: &'static Layout,
 }
 
 impl Bindings {
     /// `saved` — `Settings::keys`: id команды → сочетание; пустая строка — убрано,
     /// испорченное — по умолчанию.
     pub fn load(saved: &BTreeMap<String, String>) -> Self {
-        let map = DEFAULTS
+        Self::load_for(saved, LAYOUT)
+    }
+
+    fn load_for(saved: &BTreeMap<String, String>, layout: &'static Layout) -> Self {
+        let map = layout
+            .defaults
             .iter()
             .filter_map(|&(cmd, text)| Some((cmd, Combo::parse(text)?)))
             .collect();
-        let mut bindings = Self { map };
+        let mut bindings = Self { map, layout };
         for entry in commands::entries(&commands::State::default()) {
             let cmd = entry.cmd;
             if fixed(cmd).is_some() {
@@ -298,10 +388,10 @@ impl Bindings {
             return Err(Problem::Fixed);
         }
         let space = combo.key == "space" && !combo.has_modifier();
-        if !combo.has_modifier() && !combo.is_function_key() && !space {
+        if !self.layout.modifies(combo) && !combo.is_function_key() && !space {
             return Err(Problem::NeedsModifier);
         }
-        if RESERVED.contains(&combo.text().as_str()) {
+        if self.layout.reserves(combo) {
             return Err(Problem::Reserved);
         }
         match self.find(combo) {
@@ -323,36 +413,63 @@ impl Bindings {
 mod tests {
     use std::collections::BTreeMap;
 
+    use minip_core::hotkey::MODIFIERS;
     use minip_core::visual::EffectKind;
 
-    use super::{Bindings, Combo, Problem, id};
+    use super::{Bindings, Combo, MAC, Problem, WINDOWS, id};
     use crate::commands::{self, Cmd};
 
     fn combo(text: &str) -> Combo {
         Combo::parse(text).unwrap()
     }
 
+    fn windows(saved: &BTreeMap<String, String>) -> Bindings {
+        Bindings::load_for(saved, &WINDOWS)
+    }
+
     #[test]
     fn combos_round_trip_and_show_as_chips() {
+        let [ctrl, alt, shift, _] = MODIFIERS;
         let c = combo("ctrl shift l");
         assert!(c.ctrl && c.shift && !c.alt && !c.win);
         assert_eq!(c.text(), "ctrl shift l");
-        assert_eq!(c.chips(), ["Ctrl", "Shift", "L"]);
-        assert_eq!(combo("alt right").chips(), ["Alt", "→"]);
+        assert_eq!(c.chips(), [ctrl, shift, "L"]);
+        assert_eq!(combo("alt right").chips(), [alt, "→"]);
         assert_eq!(combo("space").chips(), ["Space"]);
+        assert_eq!(combo("cmd l"), combo("win l"));
         assert_eq!(Combo::parse("hyper l"), None);
         assert_eq!(Combo::parse(""), None);
     }
 
     #[test]
     fn defaults_follow_the_brief() {
-        let b = Bindings::load(&BTreeMap::new());
+        let b = windows(&BTreeMap::new());
         assert_eq!(b.find(&combo("ctrl l")), Some(Cmd::Like));
         assert_eq!(b.find(&combo("alt right")), Some(Cmd::Next));
         assert_eq!(b.find(&combo("space")), Some(Cmd::Toggle));
         assert_eq!(b.get(Cmd::Own), Some(combo("down")));
         assert_eq!(b.find(&combo("down")), None, "↓ работает своей привязкой");
         assert_eq!(b.get(Cmd::Wave), None);
+    }
+
+    #[test]
+    fn mac_takes_cmd_and_leaves_option_to_typing() {
+        let b = Bindings::load_for(&BTreeMap::new(), &MAC);
+        assert_eq!(b.find(&combo("cmd l")), Some(Cmd::Like));
+        assert_eq!(b.find(&combo("cmd right")), Some(Cmd::Next));
+        assert_eq!(b.find(&combo("cmd q")), Some(Cmd::Quit));
+        assert_eq!(b.find(&combo("alt right")), None);
+        // ⌥ с буквой печатает символ, ⌥ со стрелкой — нет; ⌥← — по словам в строке.
+        assert_eq!(
+            b.check(Cmd::Wave, &combo("alt w")),
+            Err(Problem::NeedsModifier)
+        );
+        assert_eq!(b.check(Cmd::Wave, &combo("alt up")), Ok(()));
+        assert_eq!(
+            b.check(Cmd::Wave, &combo("alt left")),
+            Err(Problem::Reserved)
+        );
+        assert_eq!(b.check(Cmd::Wave, &combo("cmd c")), Err(Problem::Reserved));
     }
 
     #[test]
@@ -364,7 +481,7 @@ mod tests {
             (id(Cmd::Pin).to_string(), "nonsense key here".to_string()),
             (id(Cmd::Hide).to_string(), "ctrl q".to_string()),
         ]);
-        let b = Bindings::load(&saved);
+        let b = windows(&saved);
         assert_eq!(b.get(Cmd::Like), Some(combo("ctrl h")));
         assert_eq!(b.find(&combo("ctrl l")), None);
         assert_eq!(b.get(Cmd::Dislike), None, "пустая строка — убрано");
@@ -383,7 +500,7 @@ mod tests {
 
     #[test]
     fn checks_explain_what_is_wrong() {
-        let b = Bindings::load(&BTreeMap::new());
+        let b = windows(&BTreeMap::new());
         assert_eq!(b.check(Cmd::Like, &combo("ctrl h")), Ok(()));
         assert_eq!(
             b.check(Cmd::Like, &combo("ctrl l")),
@@ -417,7 +534,10 @@ mod tests {
         let b = Bindings::load(&saved);
         assert_eq!(b.get(Cmd::NextEffect), Some(combo("tab")));
         assert_eq!(b.get(Cmd::PrevEffect), Some(combo("shift tab")));
-        assert_eq!(b.get(Cmd::PrevEffect).unwrap().chips(), ["Shift", "Tab"]);
+        assert_eq!(
+            b.get(Cmd::PrevEffect).unwrap().chips(),
+            [MODIFIERS[2], "Tab"]
+        );
         assert_eq!(b.find(&combo("tab")), None, "Tab работает своей привязкой");
         assert_eq!(b.find(&combo("ctrl e")), None);
         assert_eq!(
@@ -450,7 +570,7 @@ mod tests {
 
     #[test]
     fn set_moves_and_clears() {
-        let mut b = Bindings::load(&BTreeMap::new());
+        let mut b = windows(&BTreeMap::new());
         b.set(Cmd::Like, Some(combo("ctrl h")));
         assert_eq!(b.find(&combo("ctrl h")), Some(Cmd::Like));
         assert_eq!(b.find(&combo("ctrl l")), None);

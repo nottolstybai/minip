@@ -488,12 +488,17 @@ fn title_area(idle: bool) -> StyleRefinement {
 /// Тогда карточка перетаскивалась бы, только если последний кадр перерисовал
 /// шапку, а на кадрах визуализатора это почти никогда. Корень рисуется на каждом
 /// кадре.
+///
+/// Зоны окна gpui понимает только на Windows: на macOS окно тащится от нажатия.
 fn drag_zone(bottom: f32) -> Div {
-    div()
+    let zone = div()
         .absolute()
         .top_0()
         .left_0()
         .right_0()
         .bottom(px(bottom))
-        .window_control_area(WindowControlArea::Drag)
+        .window_control_area(WindowControlArea::Drag);
+    #[cfg(target_os = "macos")]
+    let zone = zone.on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
+    zone
 }
