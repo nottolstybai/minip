@@ -27,11 +27,27 @@ pub const CARD: &str = "Card";
 /// контекст, а при равной глубине — привязка, добавленная позже.
 const INPUT: &str = "Card > Input";
 
+/// Палитра и глобальные сочетания: Ctrl+K и Ctrl+,, на Mac ⌘K и ⌘,.
+const PALETTE: &str = if cfg!(target_os = "macos") {
+    "cmd-k"
+} else {
+    "ctrl-k"
+};
+const HOTKEYS: &str = if cfg!(target_os = "macos") {
+    "cmd-,"
+} else {
+    "ctrl-,"
+};
+
 pub fn bind(cx: &mut App) {
-    cx.bind_keys([
-        // secondary — Ctrl, на Mac ⌘.
-        KeyBinding::new("secondary-k", OpenPalette, Some(CARD)),
-        KeyBinding::new("secondary-,", OpenHotkeys, Some(CARD)),
+    cx.bind_keys(bindings());
+}
+
+/// `KeyBinding::new` разбирает сочетание сразу и при ошибке паникует: на запуске.
+fn bindings() -> [KeyBinding; 7] {
+    [
+        KeyBinding::new(PALETTE, OpenPalette, Some(CARD)),
+        KeyBinding::new(HOTKEYS, OpenHotkeys, Some(CARD)),
         KeyBinding::new("escape", Back, Some(INPUT)),
         // Стрелки ходят по списку, а не по строке ввода: она однострочная.
         KeyBinding::new("down", SelectNext, Some(INPUT)),
@@ -39,5 +55,13 @@ pub fn bind(cx: &mut App) {
         // Tab перебирает эффекты визуализатора, а не ставит отступ в строку.
         KeyBinding::new("tab", NextEffect, Some(INPUT)),
         KeyBinding::new("shift-tab", PrevEffect, Some(INPUT)),
-    ]);
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_binding_parses() {
+        super::bindings();
+    }
 }
