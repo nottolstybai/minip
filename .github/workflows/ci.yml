@@ -46,22 +46,32 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace
 
-  # Сборка — только Windows: на macOS новый интерфейс пока собирается на заглушках
-  # (crates/ui/src/platform/other.rs), и пакет minip.app ждёт прохода по macOS
-  # (scripts/macos-app.sh).
   build:
-    name: build (windows)
+    name: build (${{ matrix.os }})
     needs: [lint, test]
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p minip
+      - if: runner.os == 'Windows'
+        run: cargo build --release -p minip
+      # На macOS — пакет minip.app: голый бинарь Finder открыл бы в Терминале. ditto
+      # сохраняет в zip права и подпись пакета.
+      - if: runner.os == 'macOS'
+        run: |
+          scripts/macos-app.sh
+          ditto -c -k --keepParent target/release/minip.app target/release/minip-macos-arm64.zip
       - uses: actions/upload-artifact@v4
         with:
-          name: minip-Windows
-          path: target/release/minip.exe
+          name: minip-${{ runner.os }}
+          path: |
+            target/release/minip.exe
+            target/release/minip-macos-arm64.zip
           if-no-files-found: error
 
   # Тег v* — релиз с готовыми сборками.
@@ -75,7 +85,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
-      - run: cp dist/minip-Windows/minip.exe minip.exe
+      - run: |
+          cp dist/minip-Windows/minip.exe minip.exe
+          cp dist/minip-macOS/minip-macos-arm64.zip minip-macos-arm64.zip
       # Описание релиза — из сообщения тега (git tag -a); у тега без сообщения —
       # список изменений от GitHub.
       - env:
@@ -89,5 +101,5 @@ jobs:
           else
             notes=(--generate-notes)
           fi
-          gh release create "$GITHUB_REF_NAME" minip.exe \
+          gh release create "$GITHUB_REF_NAME" minip.exe minip-macos-arm64.zip \
             --repo "$GITHUB_REPOSITORY" --title "minip ${GITHUB_REF_NAME#v}" "${notes[@]}"
