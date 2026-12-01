@@ -29,8 +29,9 @@ const INPUT: &str = "Card > Input";
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-k", OpenPalette, Some(CARD)),
-        KeyBinding::new("ctrl-,", OpenHotkeys, Some(CARD)),
+        // secondary — Ctrl, на Mac ⌘.
+        KeyBinding::new("secondary-k", OpenPalette, Some(CARD)),
+        KeyBinding::new("secondary-,", OpenHotkeys, Some(CARD)),
         KeyBinding::new("escape", Back, Some(INPUT)),
         // Стрелки ходят по списку, а не по строке ввода: она однострочная.
         KeyBinding::new("down", SelectNext, Some(INPUT)),

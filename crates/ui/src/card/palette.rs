@@ -161,14 +161,14 @@ impl Card {
         let recording = self.recording_for(Target::Global(action));
         let spec = self.settings.hotkey(action);
         let pending = recording.and_then(|r| match &r.pending {
-            Some(Pending::Global(spec)) => Some(spec.as_deref().map(spec_chips)),
+            Some(Pending::Global(spec)) => Some(spec.as_deref().map(hotkey::keys)),
             _ => None,
         });
         let row = Row {
             title: action.label().into(),
             sub: self.hotkey_errors[action.index()].clone().map(Into::into),
             sub_is_error: true,
-            keys: chips(spec.map(spec_chips)),
+            keys: chips(spec.map(hotkey::keys)),
             tail: spec.is_none().then(|| "не задано".into()),
             ..Row::default()
         };
@@ -368,13 +368,5 @@ fn chips(keys: Option<Vec<String>>) -> Vec<SharedString> {
     keys.unwrap_or_default()
         .into_iter()
         .map(Into::into)
-        .collect()
-}
-
-/// Глобальное сочетание ядра («super+KeyY») — на чипы: ["Win", "Y"].
-fn spec_chips(spec: &str) -> Vec<String> {
-    hotkey::display(spec)
-        .split('+')
-        .map(str::to_string)
         .collect()
 }
