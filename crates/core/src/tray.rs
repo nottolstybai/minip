@@ -86,15 +86,17 @@ impl Tray {
             (settings.id().clone(), TrayAction::Settings),
             (quit.id().clone(), TrayAction::Quit),
         ];
-        let icon = Icon::from_rgba(crate::brand::icon(ICON), ICON, ICON).map_err(fail)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             // Левый клик показывает окно, меню — по правому.
             .with_menu_on_left_click(false)
-            .with_tooltip(crate::APP_NAME)
-            .with_icon(icon)
-            .build()
-            .map_err(fail)?;
+            .with_tooltip(crate::APP_NAME);
+        // В строке меню macOS — шаблон: система красит его под светлую или тёмную строку.
+        #[cfg(target_os = "macos")]
+        let tray = tray.with_icon_templated(icon(crate::brand::template(ICON))?);
+        #[cfg(not(target_os = "macos"))]
+        let tray = tray.with_icon(icon(crate::brand::icon(ICON))?);
+        let tray = tray.build().map_err(fail)?;
         Ok(Self { _icon: tray })
     }
 
@@ -103,6 +105,10 @@ impl Tray {
     pub fn on_action(&self, f: impl Fn(TrayAction) + Send + 'static) {
         *HANDLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(f));
     }
+}
+
+fn icon(rgba: Vec<u8>) -> Result<Icon> {
+    Icon::from_rgba(rgba, ICON, ICON).map_err(fail)
 }
 
 fn fail(e: impl std::fmt::Display) -> Error {
