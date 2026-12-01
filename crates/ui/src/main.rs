@@ -124,7 +124,12 @@ fn main() {
         *HEAP_PROFILE.lock().unwrap() = Some(profiler);
     }
 
-    gpui_kit::application().run(move |cx| {
+    let app = gpui_kit::application();
+    // Ни значка в Dock, ни меню программы с первой секунды: плеер живёт в строке меню.
+    // У gpui это зовётся «Headless», но окна рисуются как обычно.
+    #[cfg(target_os = "macos")]
+    let app = app.with_windowing(WindowingRequest::Headless);
+    app.run(move |cx| {
         if let Some(after) = quit_after {
             quit_later(after, cx);
         }
@@ -199,6 +204,9 @@ fn open_card(start: Start, settings: config::Settings, host: Entity<Host>, cx: &
         kind: WindowKind::PopUp,
         is_resizable: false,
         is_minimizable: false,
+        // macOS: прозрачный заголовок не тащит окно сам и не задерживает клики по
+        // шапке — окно тащит `drag_zone` карточки.
+        app_owns_titlebar_drag: true,
         // Покажем сами, когда поставим на место.
         show: false,
         app_id: Some(minip_core::APP_NAME.into()),

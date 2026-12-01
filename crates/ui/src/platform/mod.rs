@@ -1,13 +1,18 @@
 //! То, чего нет в gpui: спрятать и показать окно, не закрывая его, узнать и задать
-//! его место, донастроить рамку. На Windows — через HWND; на остальных системах —
-//! заглушки, чтобы крейт собирался.
+//! его место, донастроить рамку. На Windows — через HWND, на macOS — через NSWindow;
+//! на остальных системах — заглушки, чтобы крейт собирался.
 
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
 pub use windows::*;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::*;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod other;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub use other::*;
